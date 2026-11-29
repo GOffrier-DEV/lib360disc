@@ -23,6 +23,13 @@ typedef struct disc360_dvd_nav_state {
     int32_t highlight_left, highlight_top, highlight_right, highlight_bottom;
 } disc360_dvd_nav_state;
 
+enum { DISC360_DVD_TIMELINE_MAX_CHAPTERS = 255 };
+typedef struct disc360_dvd_timeline {
+    unsigned title, chapter, angle, angles, chapter_count;
+    uint64_t position_90khz;
+    uint64_t chapter_end_90khz[DISC360_DVD_TIMELINE_MAX_CHAPTERS];
+} disc360_dvd_timeline;
+
 /* Open the DVD VM and prefetch program stream bytes. Use one consumer thread.
  * Title/chapter zero starts authored First Play. */
 disc360_result disc360_dvd_nav_open(int32_t title, int32_t chapter, disc360_dvd_nav** out);

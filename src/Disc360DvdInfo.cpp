@@ -81,6 +81,19 @@ namespace
     }
 }
 
+disc360_result disc360_dvd_probe(void)
+{
+    XboxDvdStream drive;
+    if (!drive.Open()) return E_FAIL;
+    dvd_reader_t* reader = DVDOpenStream(&drive, drive.ReaderCallbacks());
+    if (!reader) return E_FAIL;
+    ifo_handle_t* vmg = ifoOpen(reader, 0);
+    const bool recognized = vmg && vmg->vmgi_mat && vmg->tt_srpt;
+    if (vmg) ifoClose(vmg);
+    DVDClose(reader);
+    return recognized ? S_OK : S_FALSE;
+}
+
 disc360_result disc360_dvd_read_titles(disc360_dvd_info* info, uint32_t first_title,
                                      uint32_t count, disc360_dvd_info* entries)
 {

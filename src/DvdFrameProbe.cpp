@@ -1286,6 +1286,12 @@ DvdMenuState DvdFrameProbe::DiscMenuState() const
     return state;
 }
 
+bool DvdFrameProbe::DiscTimeline(disc360_dvd_timeline& out) const
+{
+    return m_decoder && !m_decoder->discResuming && !m_decoder->needsFirstDiscPicture &&
+        FfmpegDiscTimeline(m_decoder->io, m_decoder->presentedDvdPts, out);
+}
+
 bool DvdFrameProbe::DiscMenuInput(DvdMenuCommand command)
 {
     if (command >= DvdMenuUp && command <= DvdMenuActivate && !DiscMenuState().buttons)

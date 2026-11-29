@@ -14,6 +14,7 @@ extern "C" {
 int dvdnav_xbox_menu_transition(dvdnav_t* nav, int wasStill);
 int dvdnav_xbox_selected_button(dvdnav_t* nav);
 void dvdnav_xbox_cell_location(dvdnav_t* nav, int* domain, int* vts, int* pgc);
+unsigned dvdnav_xbox_chapter_ends(dvdnav_t* nav, unsigned title, uint64_t* ends, unsigned capacity);
 }
 
 namespace
@@ -93,13 +94,15 @@ namespace
         int terminal;
         bool stopping;
         bool navFirstBlock;
-        struct NavTime { uint32_t pts; int64_t ticks; };
+        struct NavTime { uint32_t pts, span, chapter; int64_t ticks; };
         NavTime navTimes[128];
         unsigned navTimeHead, navTimeCount;
+        uint64_t chapterEnds[DISC360_DVD_TIMELINE_MAX_CHAPTERS];
+        unsigned chapterCount, angle, angles;
         int repeatVts, repeatPgc;
         int64_t repeatStart, repeatEnd;
         bool repeatMarked, repeatActive;
-        int64_t repeatCommandPts;
+        int64_t menuCommandPts;
     };
 
 namespace
@@ -229,21 +232,63 @@ namespace
         input.repeatMarked = input.repeatActive = false;
     }
 
+    void ClearNavTimes(disc360_dvd_nav& input)
+    {
+        EnterCriticalSection(&input.lock);
+        input.navTimeCount = 0;
+        LeaveCriticalSection(&input.lock);
+    }
+
+    // Caller holds the input lock, or is the reader thread (the only writer).
+    const disc360_dvd_nav::NavTime* PresentedNavTime(const disc360_dvd_nav& input, int64_t videoPts)
+    {
+        if (videoPts < 0) return NULL;
+        const unsigned capacity = ARRAYSIZE(input.navTimes);
+        for (unsigned i = 1; i <= input.navTimeCount; ++i)
+        {
+            const auto& sample = input.navTimes[(input.navTimeHead + capacity - i) % capacity];
+            if (sample.ticks >= 0 && uint32_t(videoPts) - sample.pts < sample.span)
+                return &sample;
+        }
+        return NULL;
+    }
+
+    void UpdateTitleTiming(disc360_dvd_nav& input, unsigned title)
+    {
+        uint64_t ends[DISC360_DVD_TIMELINE_MAX_CHAPTERS];
+        const unsigned count = title ?
+            dvdnav_xbox_chapter_ends(input.nav, title, ends, ARRAYSIZE(ends)) : 0;
+        int32_t angle = 0, angles = 0;
+        if (title && dvdnav_get_angle_info(input.nav, &angle, &angles) != DVDNAV_STATUS_OK)
+            angle = angles = 0;
+        EnterCriticalSection(&input.lock);
+        input.navTimeCount = 0;
+        input.chapterCount = count;
+        if (count) memcpy(input.chapterEnds, ends, count * sizeof(ends[0]));
+        input.angle = angle > 0 ? angle : 0;
+        input.angles = angles > 0 ? angles : 0;
+        LeaveCriticalSection(&input.lock);
+    }
+
     bool RecordNavTime(disc360_dvd_nav& input, const pci_t* pci)
     {
         if (!pci || !dvdnav_is_domain_vts(input.nav)) return false;
         const int64_t ticks = dvdnav_get_current_time(input.nav);
-        input.navTimes[input.navTimeHead] = {pci->pci_gi.vobu_s_ptm, ticks};
+        const uint32_t start = pci->pci_gi.vobu_s_ptm;
+        const uint32_t span = pci->pci_gi.vobu_e_ptm - start;
         const unsigned capacity = ARRAYSIZE(input.navTimes);
+        EnterCriticalSection(&input.lock);
+        input.navTimes[input.navTimeHead] = {start, span < 270000 ? span : 0, input.chapter, ticks};
         input.navTimeHead = (input.navTimeHead + 1) % capacity;
         if (input.navTimeCount < capacity) ++input.navTimeCount;
+        LeaveCriticalSection(&input.lock);
         if (!input.repeatActive || !input.navSegmentData || ticks < input.repeatEnd) return false;
         if (SeekPgcTime(input, input.repeatStart) != DVDNAV_STATUS_OK)
         {
             ClearRepeat(input);
             return false;
         }
-        input.navTimeCount = 0;
+        ClearNavTimes(input);
         input.navWaiting = true;
         input.navTerminal = DvdNavEnd;
         return true;
@@ -320,7 +365,7 @@ namespace
                 if (!title || unsigned(title) != input.title || input.repeatVts != vts || input.repeatPgc != pgc)
                 {
                     ClearRepeat(input);
-                    input.navTimeCount = 0;
+                    UpdateTitleTiming(input, title > 0 ? title : 0);
                     input.repeatVts = vts;
                     input.repeatPgc = pgc;
                 }
@@ -338,7 +383,7 @@ namespace
             }
             else if (event == DVDNAV_VTS_CHANGE || event == DVDNAV_HOP_CHANNEL)
             {
-                input.navTimeCount = 0;
+                ClearNavTimes(input);
                 if (event == DVDNAV_VTS_CHANGE) ClearRepeat(input);
                 UpdateMenu(input, NULL, 0);
                 if (input.navSegmentData)
@@ -429,7 +474,7 @@ namespace
         if (!received && !input.navTerminal) input.navTerminal = DvdNavIoError;
     }
 
-    void RunMenuCommand(disc360_dvd_nav& input, DvdMenuCommand command, pci_t& pci, int64_t repeatPts)
+    void RunMenuCommand(disc360_dvd_nav& input, DvdMenuCommand command, pci_t& pci, int64_t videoPts)
     {
         const bool still = input.menu.stillSeconds != 0;
         int32_t button = 0;
@@ -438,13 +483,23 @@ namespace
             command == DvdMenuNextChapter || command == DvdMenuSeekBackward ||
             command == DvdMenuSeekForward;
         if (command == DvdMenuRepeatAB)
-            result = MarkRepeat(input, repeatPts);
+            result = MarkRepeat(input, videoPts);
         else if (command == DvdMenuNextAngle)
         {
             int32_t current = 0, count = 0;
             if (dvdnav_is_domain_vts(input.nav) &&
                 dvdnav_get_angle_info(input.nav, &current, &count) == DVDNAV_STATUS_OK && count > 1)
-                result = dvdnav_angle_change(input.nav, current < count ? current + 1 : 1);
+            {
+                const int32_t next = current < count ? current + 1 : 1;
+                result = dvdnav_angle_change(input.nav, next);
+                if (result == DVDNAV_STATUS_OK)
+                {
+                    EnterCriticalSection(&input.lock);
+                    input.angle = next;
+                    input.angles = count;
+                    LeaveCriticalSection(&input.lock);
+                }
+            }
         }
         else if (seekAction)
         {
@@ -458,7 +513,9 @@ namespace
                     result = dvdnav_next_pg_search(input.nav);
                 else
                 {
-                    const int64_t now = dvdnav_get_current_time(input.nav);
+                    const auto* presented = PresentedNavTime(input, videoPts);
+                    const int64_t now = presented ? presented->ticks + (uint32_t(videoPts) - presented->pts) :
+                        dvdnav_get_current_time(input.nav);
                     const int64_t delta = 10 * 90000LL;
                     if (now >= 0)
                     {
@@ -467,7 +524,7 @@ namespace
                             : static_cast<uint64_t>(now) + delta;
                         // Search the current PGC rather than only its current
                         // program so a skip can cross chapter boundaries.
-                         result = SeekPgcTime(input, target);
+                        result = SeekPgcTime(input, target);
                     }
                 }
             }
@@ -510,9 +567,9 @@ namespace
             dvdnav_xbox_menu_transition(input.nav, still))
         {
             ClearRepeat(input);
-            input.navTimeCount = 0;
             UpdateMenu(input, NULL, 0);
             EnterCriticalSection(&input.lock);
+            input.navTimeCount = 0;
             input.navWaiting = true;
             input.navNeedsAck = false;
             input.navMenuTransition = true;
@@ -557,14 +614,14 @@ namespace
             if (input.menuCommand != DvdMenuNone)
             {
                 const DvdMenuCommand command = input.menuCommand;
-                const int64_t repeatPts = input.repeatCommandPts;
+                const int64_t videoPts = input.menuCommandPts;
                 pci_t pci = {};
                 if (command >= DvdMenuUp && command <= DvdMenuActivate)
                     pci = input.menuCommandPci;
                 input.menuCommand = DvdMenuNone;
                 input.menuCommandRunning = true;
                 LeaveCriticalSection(&input.lock);
-                RunMenuCommand(input, command, pci, repeatPts);
+                RunMenuCommand(input, command, pci, videoPts);
                 EnterCriticalSection(&input.lock);
                 input.menuCommandRunning = false;
                 LeaveCriticalSection(&input.lock);
@@ -736,6 +793,31 @@ void ReadDvdNavLocation(disc360_dvd_nav* opaque, unsigned& title, unsigned& chap
     LeaveCriticalSection(&input.lock);
 }
 
+bool ReadDvdNavTimeline(disc360_dvd_nav* opaque, int64_t videoPts, disc360_dvd_timeline& out)
+{
+    if (!opaque) return false;
+    disc360_dvd_nav& input = *opaque;
+    EnterCriticalSection(&input.lock);
+    const auto* sample = input.title ? PresentedNavTime(input, videoPts) : NULL;
+    if (sample)
+    {
+        out.title = input.title;
+        out.chapter = sample->chapter;
+        out.angle = input.angle;
+        out.angles = input.angles;
+        out.position_90khz = sample->ticks + (uint32_t(videoPts) - sample->pts);
+        out.chapter_count = input.chapterCount;
+        if (out.chapter_count)
+        {
+            memcpy(out.chapter_end_90khz, input.chapterEnds, out.chapter_count * sizeof(input.chapterEnds[0]));
+            const uint64_t end = out.chapter_end_90khz[out.chapter_count - 1];
+            if (out.position_90khz > end) out.position_90khz = end;
+        }
+    }
+    LeaveCriticalSection(&input.lock);
+    return sample != NULL;
+}
+
 bool ResumeDvdNavWait(disc360_dvd_nav* opaque, bool acknowledge)
 {
     if (!opaque) return false;
@@ -800,7 +882,7 @@ bool QueueDvdNavMenu(disc360_dvd_nav* opaque, DvdMenuCommand command, int64_t vi
         (!requiresButton || HasMenuButtons(pci));
     if (queued)
     {
-        if (command == DvdMenuRepeatAB) input.repeatCommandPts = videoPts;
+        input.menuCommandPts = videoPts;
         if (requiresButton) input.menuCommandPci = *pci;
         input.menuCommand = command;
     }

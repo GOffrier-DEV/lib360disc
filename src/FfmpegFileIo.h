@@ -9,6 +9,7 @@ DvdMenuState FfmpegDiscMenuState(AVIOContext* io, int64_t videoPts = -1);
 AVIOContext* CreateFfmpegDiscIo(FfmpegReadStats* stats, HRESULT& status,
                                int32_t title, int32_t chapter);
 void FfmpegDiscLocation(AVIOContext* io, unsigned& title, unsigned& chapter);
+bool FfmpegDiscTimeline(AVIOContext* io, int64_t videoPts, disc360_dvd_timeline& out);
 bool ResumeFfmpegDiscWait(AVIOContext* io, bool acknowledge);
 bool FfmpegDiscBoundaryPending(AVIOContext* io);
 bool FfmpegDiscUserJumpPending(AVIOContext* io);

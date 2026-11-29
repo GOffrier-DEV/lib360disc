@@ -47,6 +47,11 @@ void FfmpegDiscLocation(AVIOContext* io, unsigned& title, unsigned& chapter)
     ReadDvdNavLocation(Input(io), title, chapter);
 }
 
+bool FfmpegDiscTimeline(AVIOContext* io, int64_t videoPts, disc360_dvd_timeline& out)
+{
+    return ReadDvdNavTimeline(Input(io), videoPts, out);
+}
+
 bool ResumeFfmpegDiscWait(AVIOContext* io, bool acknowledge)
 {
     if (!ResumeDvdNavWait(Input(io), acknowledge)) return false;

@@ -1,5 +1,71 @@
 # lib360disc refactoring progress
 
+## Prism DVD playback prototype
+
+- DVD-enabled Prism builds require the lib360disc XAM eject compatibility
+  patch. Prism attempts installation at startup and blocks First Play if
+  the patch is unavailable, while leaving the dashboard running.
+
+- The sibling Prism Release project links the split drive, DVD navigation,
+  decode, native output and disc-overlay archives with the existing RXDK
+  FFmpeg and DVD C libraries. The original Back + Y prototype started
+  authored First Play on Prism's D3D9 device. Double-tap B returns to the
+  existing library screen.
+  Prism pauses artwork scheduling and waits for in-flight jobs before opening
+  playback, suspends dashboard audio, and restores graphics state on exit.
+- `build.cmd Release` linked and packaged `Prism.xex`; `build.cmd Debug`
+  packaged the dashboard with DVD support disabled.
+- On console build 17559, Prism installed the XAM eject patch, loaded the
+  cached Black Ops II cover, and published all 14 covers and 14 icons after
+  removing the render-thread artwork counter's interrupt-masking atomic.
+  The cache pass took 317 ms with one hit; a single worker took about
+  100 seconds to finish the remaining downloads. The three-worker pool
+  has been restored with texture creation and publication still on the
+  render thread.
+- Subsequent console logs show all 28 artwork jobs publishing in about
+  37 seconds after the empty-cache pass with three workers. A cached restart
+  then loaded 28/28 assets in 2.66 seconds. The user confirmed authored DVD
+  First Play on console; the log reports a successful session open.
+- Back opens Prism's own XUI transport panel. It uses the dashboard's navy,
+  violet and cyan palette and shows chapter, time, and the current media
+  settings. A console screenshot confirmed the panel and focus render over
+  the movie but the initial native XUI text did not appear. The rebuilt
+  Release draws labels from Prism's resident Open Sans atlas over the XUI
+  panel, within the existing playback loop and with one Present per frame.
+  The user confirmed the Open Sans labels render on console.
+- OSD input, authored menus, physical eject, B-button handling, and D3D9
+  restoration still need console validation.
+- [OSD_DESIGN.md](OSD_DESIGN.md) documents the YouTube TV reference
+  measurements and Prism's redesigned transport and settings layout.
+  The first redesign failed to open on console with `0x80070057`.
+  After converting the outlines to closed cubic Bézier paths, the rebuilt
+  Release was captured on console showing the redesigned transport over
+  paused video: rounded controls, Open Sans labels, cyan Play focus, and
+  a segmented chapter timeline. The upper fade has a visible horizontal
+  edge. Timeline seek alignment, settings, and input still need hardware
+  validation. The Release DVD navigation, decode, and session examples
+  also linked and packaged.
+- Console screenshots also show Settings and Playback information beside
+  the DVD preview with subtitles. The next Release build uses Open Sans
+  baked at the OSD's display sizes, larger labels, and redrawn XUI icons
+  for transport and settings. The Release XEX linked and packaged; host
+  checks confirmed the new labels fit their controls and the icon
+  outlines have consistent winding without crossings. This visual pass
+  still needs a fresh console capture.
+- Prism now probes for DVD-Video off the render thread and offers Play in
+  a top-right notification. Browsing or pressing B returns focus to the
+  library; the disc card can be selected again from cover or list view.
+  The dashboard shows an opening state while artwork work drains, and
+  the watcher releases the drive before the authored First Play session
+  takes over. The new `disc360_dvd_probe()` API in `dvd_info.h` checks the
+  video manager without walking titles or starting playback.
+  With transport hidden, A opens the OSD unless an authored DVD menu
+  has active buttons; Back also opens it. Release `-DiscInfo` and Prism
+  Release/Debug linked and packaged. A host test with simulated media
+  verified card focus, cancel, timeout, drive handoff, replay, eject,
+  and game-disc filtering. Physical media detection and OSD input still
+  need console verification.
+
 ## Feature-selective SDK
 
 - Selected-release cover downloads now prefer the original image, up to

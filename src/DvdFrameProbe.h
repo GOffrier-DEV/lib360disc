@@ -17,6 +17,7 @@ public:
     HRESULT Open(int32_t title, int32_t chapter, disc360_dvd_video_sink video, void* context,
                  const disc360_dvd_pcm_output* audio, IDirect3DDevice9* device = NULL);
     void DiscLocation(unsigned& title, unsigned& chapter) const;
+    bool DiscTimeline(disc360_dvd_timeline& out) const;
     void VisitSubtitles(unsigned track, double seconds, disc360_dvd_bitmap_sink sink, void* context);
     void Stop();
     HRESULT StartEmbeddedAudio();

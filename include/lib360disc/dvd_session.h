@@ -90,6 +90,13 @@ const char* disc360_dvd_session_track_language(disc360_dvd_session* session,
 disc360_result disc360_dvd_session_update(disc360_dvd_session* session, double elapsed,
                                          unsigned subtitle_track, disc360_dvd_bitmap_sink sink,
                                          void* context, disc360_dvd_state* state);
+/* Snapshot matched to the current displayed picture. S_FALSE means no
+ * matching title position. With chapter_count > 0, the final chapter end
+ * is the title duration and all times use the same 90 kHz clock.
+ * A zero chapter_count means authored boundaries could not be mapped to
+ * this clock (for example, for a title spanning multiple PGCs).
+ * Only chapter_count entries are written on success. */
+disc360_result disc360_dvd_session_get_timeline(disc360_dvd_session* session, disc360_dvd_timeline* out);
 /* Draws video inside the host's BeginScene/EndScene on its current target.
  * Host owns overlays, presentation and render-state restoration. */
 disc360_result disc360_dvd_session_draw(disc360_dvd_session* session, unsigned width, unsigned height);

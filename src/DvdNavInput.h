@@ -3,6 +3,7 @@
 #include <xtl.h>
 
 struct disc360_dvd_nav;
+struct disc360_dvd_timeline;
 
 enum DvdMenuCommand { DvdMenuNone, DvdMenuUp, DvdMenuDown, DvdMenuLeft, DvdMenuRight,
                       DvdMenuActivate, DvdMenuRoot, DvdMenuTitle, DvdMenuContinue,
@@ -29,6 +30,7 @@ void DestroyDvdNavInput(disc360_dvd_nav* input);
 bool QueueDvdNavMenu(disc360_dvd_nav* input, DvdMenuCommand command, int64_t videoPts);
 DvdMenuState ReadDvdNavMenu(disc360_dvd_nav* input, int64_t videoPts);
 void ReadDvdNavLocation(disc360_dvd_nav* input, unsigned& title, unsigned& chapter);
+bool ReadDvdNavTimeline(disc360_dvd_nav* input, int64_t videoPts, disc360_dvd_timeline& out);
 void LogDvdNavStartup(const char* message, bool reset = false);
 bool ResumeDvdNavWait(disc360_dvd_nav* input, bool acknowledge);
 bool DvdNavBoundaryPending(disc360_dvd_nav* input);

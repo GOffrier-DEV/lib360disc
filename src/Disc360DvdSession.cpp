@@ -142,6 +142,13 @@ disc360_result disc360_dvd_session_pause(disc360_dvd_session* session, int pause
     return S_OK;
 }
 
+disc360_result disc360_dvd_session_get_timeline(disc360_dvd_session* session, disc360_dvd_timeline* out)
+{
+    if (!session || !out) return E_INVALIDARG;
+    if (session->status != S_OK) return session->status;
+    return session->frame.DiscTimeline(*out) ? S_OK : S_FALSE;
+}
+
 disc360_result disc360_dvd_session_next_audio(disc360_dvd_session* session)
 {
     if (!session) return E_INVALIDARG;

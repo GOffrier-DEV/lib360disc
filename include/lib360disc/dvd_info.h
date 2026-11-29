@@ -26,6 +26,12 @@ typedef struct disc360_dvd_info {
     disc360_dvd_stream_info subtitles[DISC360_DVD_MAX_SUBTITLES];
 } disc360_dvd_info;
 
+/* Synchronous DVD-Video detection. Reads the video manager IFO (or backup)
+ * without walking title sets or opening playback. S_OK means recognized;
+ * S_FALSE means no readable DVD-Video manager, and failures indicate that the
+ * disc could not be opened. Does not retain the drive. */
+disc360_result disc360_dvd_probe(void);
+
 /* Synchronous DVD-Video IFO inspection. Longest estimated title wins.
  * An S_OK result with main_title == 0 means DVD-Video was recognized
  * but no title could be inspected. Does not start playback or decode VOBs. */
