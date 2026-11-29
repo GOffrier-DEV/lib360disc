@@ -62,6 +62,13 @@ rather than force-loading every member of compatibility archives.
 
 ## Integration patterns
 
+- **Open a previously identified CD:** Read the physical TOC on a worker, then
+  pass that snapshot to `disc360_cdda_open_checked()`. It re-reads the TOC
+  on the playback handle before starting audio and reports a media change
+  if the TOC differs. While you own the drive and before playback, you can
+  optionally read lead-in CD-TEXT, a media catalog number or an ISRC with the
+  `disc360_drive_read_cd_*` functions. Missing or unsupported metadata does
+  not change whether the disc can play.
 - **Rip a CD:** Read a TOC with `drive.h`, close playback, and open a job
   with `disc360_cd_extract_open()` or `disc360_cd_extract_open_plan()`.
   The plan chooses FLAC or PCM WAV and can list physical audio track

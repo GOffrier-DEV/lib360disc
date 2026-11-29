@@ -175,7 +175,8 @@ HRESULT XboxOpticalDrive::ReadOpticalInfo(const BYTE* cdb, unsigned cdbSize, BYT
     if (!IsOpen() || !cdb || !data || !capacity || capacity > 0x20000 ||
         ((reinterpret_cast<ULONG_PTR>(data) | capacity) & 1) ||
         !((cdbSize == 6 && (cdb[0] == 0x12 || cdb[0] == 0x1a)) ||
-          (cdbSize == 10 && (cdb[0] == 0x42 || cdb[0] == 0x46 || cdb[0] == 0x5a)) ||
+          (cdbSize == 10 && (cdb[0] == 0x42 || (cdb[0] == 0x43 && cdb[2] == 5) ||
+                            cdb[0] == 0x46 || cdb[0] == 0x5a)) ||
           (cdbSize == 12 && cdb[0] == 0xbe)))
         return E_INVALIDARG;
 

@@ -601,6 +601,57 @@ namespace
         return true;
     }
 
+    const char* NormalizedBarcode(const char* code)
+    {
+        const size_t length = strlen(code);
+        if ((length != 12 && length != 13 && length != 14) ||
+            strspn(code, "0123456789") != length) return "";
+        unsigned sum = 0;
+        for (size_t i = 0; i < length; ++i)
+            sum += unsigned(code[length - 1 - i] - '0') * (i % 2 ? 3 : 1);
+        if (!sum || sum % 10) return "";
+        while (*code == '0') ++code;
+        return code;
+    }
+
+    enum EvidenceMatch { Unspecified, Agreement, Conflict };
+
+    bool ValidIsrc(const char* value)
+    {
+        if (strlen(value) != 12 || strspn(value + 5, "0123456789") != 7) return false;
+        const char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        return strspn(value, alphabet) == 12 && strcmp(value, "000000000000");
+    }
+
+    EvidenceMatch MatchEvidence(const MetadataJson& json, unsigned release, unsigned tracks,
+                                const disc360_cd_lookup_evidence& evidence)
+    {
+        const char* mcn = NormalizedBarcode(evidence.mcn);
+        const char* barcode = NormalizedBarcode(json.Text(release, "barcode"));
+        const bool barcodeKnown = *mcn && *barcode;
+        if (barcodeKnown && strcmp(mcn, barcode)) return Conflict;
+        if (evidence.isrc_track && ValidIsrc(evidence.isrc))
+        {
+            for (unsigned t = tracks + 1; t < json.tokens[tracks].end; t = json.tokens[t].end)
+            {
+                if (json.Number(t, "position") != evidence.isrc_track) continue;
+                const unsigned isrcs = json.Field(json.Field(t, "recording"), "isrcs");
+                bool isrcKnown = false;
+                if (json.Array(isrcs))
+                    for (unsigned i = isrcs + 1; i < json.tokens[isrcs].end; i = json.tokens[i].end)
+                    {
+                        const auto& value = json.tokens[i];
+                        if (value.kind != '"' || !ValidIsrc(value.text.c_str())) continue;
+                        isrcKnown = true;
+                        if (!_stricmp(evidence.isrc, value.text.c_str())) return Agreement;
+                    }
+                if (isrcKnown) return Conflict;
+                break;
+            }
+        }
+        return barcodeKnown ? Agreement : Unspecified;
+    }
+
     struct RecordingCredits
     {
         std::string composer, lyricist, producer, performer, writer;
@@ -780,7 +831,8 @@ namespace
 disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe& disc, HANDLE stop,
                                            CdMetadata& metadata, CdEditionPicker& picker,
                                            bool useSavedEdition, bool fetchCover, char* releaseId,
-                                           char (*editionIds)[37], CdCoverPreview* preview)
+                                           char (*editionIds)[37], CdCoverPreview* preview,
+                                           const disc360_cd_lookup_evidence* evidence)
 {
     memset(&metadata, 0, sizeof(metadata));
     if (Cancelled(stop, stop)) return DISC360_CD_LOOKUP_CANCELLED;
@@ -846,8 +898,9 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
         }
         fclose(selection);
     }
-    struct Edition { unsigned release, medium; };
+    struct Edition { unsigned release, medium; EvidenceMatch match; };
     std::vector<Edition> editions;
+    unsigned exactCount = 0;
     for (unsigned release = releases + 1; release < json.tokens[releases].end; release = json.tokens[release].end)
     {
         const unsigned media = json.Field(release, "media");
@@ -856,7 +909,7 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
         {
             const unsigned discs = json.Field(i, "discs");
             const unsigned tracks = json.Field(i, "tracks");
-            if (discs >= json.tokens.size() || tracks >= json.tokens.size() ||
+            if (!json.Array(discs) || !json.Array(tracks) ||
                 json.Number(i, "track-count") != disc.audioTracks) continue;
             bool exact = false;
             for (unsigned d = discs + 1; d < json.tokens[discs].end; d = json.tokens[d].end)
@@ -868,10 +921,18 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
                       id, json.Text(release, "title"), json.Text(release, "date"), json.Text(release, "country"));
             LogCdDiagnostic(message);
             if (selectedRelease[0] && strcmp(selectedRelease, id)) continue;
-            editions.push_back(Edition{release, i});
+            ++exactCount;
+            const auto match = evidence ? MatchEvidence(json, release, tracks, *evidence) : Unspecified;
+            if (match != Conflict) editions.push_back(Edition{release, i, match});
         }
     }
     if (editions.empty()) return DISC360_CD_LOOKUP_NOT_FOUND;
+    if (evidence && exactCount > 1 &&
+        (editions.size() != 1 || editions[0].match != Agreement))
+    {
+        LogCdDiagnostic("MusicBrainz: no unique edition corroborated by the disc");
+        return DISC360_CD_LOOKUP_NOT_FOUND;
+    }
     unsigned choice = 0;
     if (editions.size() > 1)
     {
@@ -980,7 +1041,7 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
             CopyTag(track.isrc, sizeof(track.isrc), json.tokens[isrc + 1].text.c_str());
     }
     LogCdDiagnostic("MusicBrainz album and track metadata downloaded");
-    if (!useSavedEdition) ReadRecordingCredits(metadata, stop);
+    if (!useSavedEdition && !evidence) ReadRecordingCredits(metadata, stop);
     if (fetchCover)
     {
         // Keep the original for embedding when it fits the extraction limit.
@@ -1060,10 +1121,40 @@ namespace
         }
         return result;
     }
+
+    bool CddbMatchesToc(const std::string& record, const XboxOpticalDrive::CdAudioProbe& disc)
+    {
+        const size_t header = record.find("\n# Track frame offsets:");
+        if (header == std::string::npos) return false;
+        const char* line = strchr(record.c_str() + header + 1, '\n');
+        for (unsigned i = 0; i < disc.audioTracks; ++i)
+        {
+            if (!line || line[1] != '#') return false;
+            const char* number = line + 2;
+            number += strspn(number, " \t");
+            char* end;
+            if (*number < '0' || *number > '9' ||
+                strtoul(number, &end, 10) != disc.tracks[i].start + 150) return false;
+            end += strspn(end, " \t\r");
+            if (*end != '\n') return false;
+            line = end;
+        }
+        // The offset block ends with an empty comment before the disc length.
+        const char* end = line + 1;
+        if (*end++ != '#') return false;
+        end += strspn(end, " \t\r");
+        if (*end != '\n') return false;
+        const char prefix[] = "# Disc length: ";
+        if (strncmp(end + 1, prefix, sizeof(prefix) - 1)) return false;
+        char* suffix;
+        const unsigned length = strtoul(end + sizeof(prefix), &suffix, 10);
+        return !strncmp(suffix, " seconds", 8) &&
+            length == (disc.tracks[disc.audioTracks - 1].end + 150) / 75;
+    }
 }
 
 disc360_cd_lookup_status LookupGnudb(const XboxOpticalDrive::CdAudioProbe& disc, HANDLE stop,
-                                      const char* email, CdMetadata& metadata)
+                                      const char* email, CdMetadata& metadata, bool exactOnly)
 {
     if (Cancelled(stop, stop)) return DISC360_CD_LOOKUP_CANCELLED;
     if (!email || !*email || !disc.audioTracks || disc.dataTracks) return DISC360_CD_LOOKUP_UNAVAILABLE;
@@ -1080,16 +1171,18 @@ disc360_cd_lookup_status LookupGnudb(const XboxOpticalDrive::CdAudioProbe& disc,
     const std::string query = CddbRequest(command + part, email, stop);
     if (Cancelled(stop, stop)) return DISC360_CD_LOOKUP_CANCELLED;
     const int code = atoi(query.c_str());
-    if (code == 202 || code == 211) return DISC360_CD_LOOKUP_NOT_FOUND;
+    if (code == 202 || code == 211 || (exactOnly && code == 210)) return DISC360_CD_LOOKUP_NOT_FOUND;
     if (code != 200 && code != 210) return DISC360_CD_LOOKUP_UNAVAILABLE;
     const char* match = strchr(query.c_str(), code == 200 ? ' ' : '\n');
     char category[24] = {}, discId[9] = {};
     if (!match || sscanf_s(match + 1, "%23[a-zA-Z] %8[0-9a-fA-F]", category, unsigned(sizeof(category)),
-                           discId, unsigned(sizeof(discId))) != 2 || strlen(discId) != 8)
+                            discId, unsigned(sizeof(discId))) != 2 || strlen(discId) != 8)
         return DISC360_CD_LOOKUP_UNAVAILABLE;
+    if (exactOnly && strtoul(discId, NULL, 16) != id.cddb) return DISC360_CD_LOOKUP_NOT_FOUND;
     const std::string record = CddbRequest(std::string("cddb read ") + category + " " + discId, email, stop);
     if (Cancelled(stop, stop)) return DISC360_CD_LOOKUP_CANCELLED;
     if (atoi(record.c_str()) != 210) return DISC360_CD_LOOKUP_UNAVAILABLE;
+    if (exactOnly && !CddbMatchesToc(record, disc)) return DISC360_CD_LOOKUP_NOT_FOUND;
     const auto title = CddbField(record, "DTITLE");
     if (title.empty()) return DISC360_CD_LOOKUP_NOT_FOUND;
     const auto split = title.find(" / ");

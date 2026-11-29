@@ -65,6 +65,12 @@ typedef struct disc360_cd_lookup_state {
     char accuraterip_detail[72];
 } disc360_cd_lookup_state;
 
+typedef struct disc360_cd_lookup_evidence {
+    char mcn[14]; /* Optional NUL-terminated UPC/EAN (leading zeros are ignored). */
+    uint32_t isrc_track; /* Physical track number; zero if unavailable. */
+    char isrc[13];
+} disc360_cd_lookup_evidence;
+
 /* Starts one asynchronous lookup from a copied, audio-only TOC. No drive
  * access. Serialize host calls; only one lookup may be open at a time.
  * Do not use concurrently with the legacy player's online lookup. */
@@ -72,7 +78,14 @@ disc360_result disc360_cd_lookup_open(const disc360_toc* toc, uint32_t services,
                                       disc360_cd_lookup** out);
 /* GnuDB requires a real contact email, sent in the CDDB hello. */
 disc360_result disc360_cd_lookup_open_with_contact(const disc360_toc* toc, uint32_t services,
-                                                   const char* gnudb_email, disc360_cd_lookup** out);
+                                                    const char* gnudb_email, disc360_cd_lookup** out);
+/* Exact MusicBrainz lookup without an edition picker. Copies the evidence.
+ * Conflicting identifiers reject a candidate; a candidate with missing
+ * identifiers is not ruled out. If multiple editions otherwise match, the
+ * sole remaining candidate must also match at least one identifier.
+ * Optional GnuDB only reports agreement with an accepted result. */
+disc360_result disc360_cd_lookup_open_identified(const disc360_toc* toc, uint32_t services,
+    const disc360_cd_lookup_evidence* evidence, const char* gnudb_email, disc360_cd_lookup** out);
 void disc360_cd_lookup_cancel(disc360_cd_lookup* lookup);
 void disc360_cd_lookup_close(disc360_cd_lookup* lookup); /* Cancels and joins the worker. */
 disc360_result disc360_cd_lookup_get_state(disc360_cd_lookup* lookup, disc360_cd_lookup_state* state);

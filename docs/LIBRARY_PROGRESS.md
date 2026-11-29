@@ -76,6 +76,31 @@
   immediately starts shrinking to half size in the top right. Reselecting
   the disc expands the logo again; ejecting dismisses it.
 
+## Prism Audio CD playback
+
+- Prism uses one optical watcher for DVD-Video and Audio CDs. The Audio CD
+  probe requires both a valid TOC and a successful raw audio read. CDDA
+  revalidates the physical TOC on its playback handle before starting.
+- The Compact Disc wordmark opens a native XUI frameless player after an
+  explicit selection. Play/Pause, Previous and Next appear only while it
+  has focus; the passive overlay leaves the library usable during playback.
+- The drive API reads Latin-1/ASCII CD-TEXT and optional subchannel MCN/ISRC.
+  Prism checks an exact MusicBrainz Disc ID match against the disc's MCN and
+  first audio track ISRC when available. An ambiguous result is resolved
+  only when all other candidates conflict and the remaining candidate has
+  positive MCN or ISRC evidence. Optional GnuDB checks the FreeDB layout
+  to corroborate an accepted MusicBrainz result. CD-TEXT or track numbers cover absent,
+  conflicting, mixed-mode, and ambiguous online results.
+- AccurateRip CRC verification remains in the extraction workflow. CTDB and
+  AcoustID are not wired into the Prism player.
+- Earlier console captures show CD progress, passive mode, paused transport,
+  and track metadata, but also corrupted disc textures and clipped text.
+  The native XUI Bézier and measured-text replacement linked and packaged in
+  Prism Release. The test XEX was staged at
+  `E:\Homebrew\Prism-CD-Native-Test.xex`; rendering and live identifier
+  filtering still need console validation. The Release SDK build also
+  packaged `cd-playback-smoke.xex` and `cd-lookup-smoke.xex`.
+
 ## Feature-selective SDK
 
 - Selected-release cover downloads now prefer the original image, up to

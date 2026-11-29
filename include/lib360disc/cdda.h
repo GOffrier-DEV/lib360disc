@@ -22,6 +22,10 @@ typedef struct disc360_cdda_state {
  * first_track = 0 selects the first audio track. S_FALSE means no audio
  * tracks in a readable TOC. Serialize host calls and optical playback. */
 disc360_result disc360_cdda_open(uint32_t first_track, disc360_cdda** out);
+/* Re-read and compare the full physical TOC on the playback handle before
+ * starting its worker. A mismatch returns HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED). */
+disc360_result disc360_cdda_open_checked(uint32_t first_track, const disc360_toc* expected,
+                                        disc360_cdda** out);
 /* Host mixer; 44.1 kHz, at most four outstanding PCM buffers. */
 disc360_result disc360_cdda_open_with_output(uint32_t first_track, const disc360_pcm_output* output,
                                               disc360_cdda** out);

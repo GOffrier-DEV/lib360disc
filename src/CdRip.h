@@ -60,10 +60,11 @@ struct CdCoverPreview
 disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe& disc, HANDLE stop,
                                            CdMetadata& metadata, CdEditionPicker& picker,
                                            bool useSavedEdition, bool fetchCover, char* releaseId,
-                                           char (*editionIds)[37], CdCoverPreview* preview = NULL);
+                                           char (*editionIds)[37], CdCoverPreview* preview = NULL,
+                                           const disc360_cd_lookup_evidence* evidence = NULL);
 disc360_accuraterip_id IdentifyAccurateRip(const XboxOpticalDrive::CdAudioProbe& disc);
 disc360_cd_lookup_status LookupGnudb(const XboxOpticalDrive::CdAudioProbe& disc, HANDLE stop,
-                                     const char* email, CdMetadata& metadata);
+                                      const char* email, CdMetadata& metadata, bool exactOnly = false);
 void VerifyAccurateRip(const disc360_accuraterip_id& id, unsigned tracks,
                        const disc360_accuraterip_crc* crc, uint32_t* confidence,
                        const AccurateRipLookup& lookup);

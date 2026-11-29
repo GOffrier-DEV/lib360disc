@@ -8,6 +8,8 @@ struct disc360_cd_lookup
     XboxOpticalDrive::CdAudioProbe probe;
     uint32_t services;
     char gnudbEmail[128];
+    bool identified;
+    disc360_cd_lookup_evidence evidence;
     HANDLE stop, thread, accurateripReady;
     AccurateRipLookup accuraterip;
     CdEditionPicker picker;
@@ -42,6 +44,23 @@ namespace
         return handle && WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
     }
 
+    disc360_cd_lookup_status CorroborateGnudb(disc360_cd_lookup& job)
+    {
+        auto* tags = static_cast<CdMetadata*>(calloc(1, sizeof(CdMetadata)));
+        if (!tags) return DISC360_CD_LOOKUP_UNAVAILABLE;
+        auto status = LookupGnudb(job.probe, job.stop, job.gnudbEmail, *tags, true);
+        if (status == DISC360_CD_LOOKUP_FOUND)
+        {
+            if (!*tags->artist || _stricmp(tags->artist, job.source.artist) ||
+                _stricmp(tags->album, job.source.album)) status = DISC360_CD_LOOKUP_NOT_FOUND;
+            for (unsigned i = 0; status == DISC360_CD_LOOKUP_FOUND && i < job.probe.audioTracks; ++i)
+                if (!*tags->tracks[i].title || _stricmp(tags->tracks[i].title, job.source.tracks[i].title))
+                    status = DISC360_CD_LOOKUP_NOT_FOUND;
+        }
+        free(tags);
+        return status;
+    }
+
     DWORD WINAPI RunLookup(void* context)
     {
         auto& job = *static_cast<disc360_cd_lookup*>(context);
@@ -57,12 +76,17 @@ namespace
             if (job.services & DISC360_LOOKUP_MUSICBRAINZ)
                 job.musicbrainzStatus = LookupMusicBrainz(job.probe, job.stop, job.source, job.picker,
                     false, (job.services & DISC360_LOOKUP_COVER_ART) != 0, result.release_id, job.editionIds,
-                    job.preview.request ? &job.preview : NULL);
-            if ((job.services & DISC360_LOOKUP_GNUDB) &&
-                job.musicbrainzStatus != DISC360_CD_LOOKUP_FOUND &&
-                job.musicbrainzStatus != DISC360_CD_LOOKUP_CANCELLED)
-                job.gnudbStatus = LookupGnudb(job.probe, job.stop, job.gnudbEmail, job.source);
-            if (job.musicbrainzStatus == DISC360_CD_LOOKUP_FOUND || job.gnudbStatus == DISC360_CD_LOOKUP_FOUND)
+                    job.preview.request ? &job.preview : NULL, job.identified ? &job.evidence : NULL);
+            if (job.services & DISC360_LOOKUP_GNUDB)
+            {
+                if (job.identified && job.musicbrainzStatus == DISC360_CD_LOOKUP_FOUND)
+                    job.gnudbStatus = CorroborateGnudb(job);
+                else if (!job.identified && job.musicbrainzStatus != DISC360_CD_LOOKUP_FOUND &&
+                         job.musicbrainzStatus != DISC360_CD_LOOKUP_CANCELLED)
+                    job.gnudbStatus = LookupGnudb(job.probe, job.stop, job.gnudbEmail, job.source);
+            }
+            if (job.musicbrainzStatus == DISC360_CD_LOOKUP_FOUND ||
+                (!job.identified && job.gnudbStatus == DISC360_CD_LOOKUP_FOUND))
             {
                 memcpy(result.album, source.album, sizeof(result.album));
                 memcpy(result.artist, source.artist, sizeof(result.artist));
@@ -114,8 +138,8 @@ disc360_result disc360_cd_lookup_open(const disc360_toc* toc, uint32_t services,
     return disc360_cd_lookup_open_with_contact(toc, services, NULL, out);
 }
 
-disc360_result disc360_cd_lookup_open_with_contact(const disc360_toc* toc, uint32_t services,
-                                                   const char* gnudb_email, disc360_cd_lookup** out)
+static disc360_result OpenLookup(const disc360_toc* toc, uint32_t services, const char* gnudb_email,
+    const disc360_cd_lookup_evidence* evidence, disc360_cd_lookup** out)
 {
     if (!out) return E_INVALIDARG;
     *out = NULL;
@@ -124,6 +148,9 @@ disc360_result disc360_cd_lookup_open_with_contact(const disc360_toc* toc, uint3
         (services & ~(supported | DISC360_LOOKUP_COVER_ART)) ||
         ((services & DISC360_LOOKUP_COVER_ART) && !(services & DISC360_LOOKUP_MUSICBRAINZ)))
         return E_INVALIDARG;
+    if (evidence && (!(services & DISC360_LOOKUP_MUSICBRAINZ) || evidence->isrc_track > toc->count ||
+        !memchr(evidence->mcn, '\0', sizeof(evidence->mcn)) ||
+        !memchr(evidence->isrc, '\0', sizeof(evidence->isrc)))) return E_INVALIDARG;
     if (services & DISC360_LOOKUP_GNUDB)
     {
         const char allowed[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
@@ -142,6 +169,8 @@ disc360_result disc360_cd_lookup_open_with_contact(const disc360_toc* toc, uint3
         return E_OUTOFMEMORY;
     }
     job->services = services;
+    job->identified = evidence != NULL;
+    if (evidence) job->evidence = *evidence;
     InitializeCriticalSection(&job->preview.lock);
     job->preview.index = UINT32_MAX;
     if (services & DISC360_LOOKUP_COVER_ART)
@@ -174,6 +203,23 @@ disc360_result disc360_cd_lookup_open_with_contact(const disc360_toc* toc, uint3
     }
     *out = job;
     return S_OK;
+}
+
+disc360_result disc360_cd_lookup_open_with_contact(const disc360_toc* toc, uint32_t services,
+                                                    const char* gnudb_email, disc360_cd_lookup** out)
+{
+    return OpenLookup(toc, services, gnudb_email, NULL, out);
+}
+
+disc360_result disc360_cd_lookup_open_identified(const disc360_toc* toc, uint32_t services,
+    const disc360_cd_lookup_evidence* evidence, const char* gnudb_email, disc360_cd_lookup** out)
+{
+    if (!evidence)
+    {
+        if (out) *out = NULL;
+        return E_INVALIDARG;
+    }
+    return OpenLookup(toc, services, gnudb_email, evidence, out);
 }
 
 void disc360_cd_lookup_cancel(disc360_cd_lookup* job)

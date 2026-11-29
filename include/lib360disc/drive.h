@@ -78,6 +78,18 @@ disc360_result disc360_drive_get_profile(disc360_drive* drive, uint32_t* profile
  * Some non-CD media do not provide a readable TOC. */
 disc360_result disc360_drive_read_toc(disc360_drive* drive, disc360_toc* out);
 
+/* Lead-in CD-TEXT, block zero, single-byte Latin-1/ASCII. Entry zero is the
+ * album; the other entries are indexed by physical track. Empty fields
+ * mean unavailable. Unsupported drives/discs may return S_FALSE. */
+typedef struct disc360_cd_text {
+    char titles[DISC360_MAX_TRACKS + 1][128];
+    char performers[DISC360_MAX_TRACKS + 1][128];
+} disc360_cd_text;
+disc360_result disc360_drive_read_cd_text(disc360_drive* drive, disc360_cd_text* out);
+/* Subchannel identifiers (NUL-terminated); absence is S_FALSE. */
+disc360_result disc360_drive_read_cd_mcn(disc360_drive* drive, char out[14]);
+disc360_result disc360_drive_read_cd_isrc(disc360_drive* drive, uint32_t track, char out[13]);
+
 /* LBA is in drive logical sectors from the beginning of the disc. Capacity
  * is in bytes. On a short read a failure is returned with the valid byte
  * count in *bytes_read. Cooked reads accept any destination alignment. */

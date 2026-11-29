@@ -1,5 +1,5 @@
 #include <xtl.h>
-#include <lib360disc/cdda.h>
+#include "Disc360CddaInternal.h"
 #include <stdlib.h>
 
 struct disc360_cdda
@@ -25,6 +25,19 @@ namespace
                (toc.tracks[index].is_data || toc.tracks[index].end_lba <= toc.tracks[index].start_lba))
             ++index;
         return index;
+    }
+
+    bool SameToc(const disc360_toc& left, const disc360_toc& right)
+    {
+        if (left.count != right.count) return false;
+        for (unsigned i = 0; i < left.count; ++i)
+        {
+            const auto& a = left.tracks[i];
+            const auto& b = right.tracks[i];
+            if (a.number != b.number || a.start_lba != b.start_lba ||
+                a.end_lba != b.end_lba || a.is_data != b.is_data) return false;
+        }
+        return true;
     }
 
     HRESULT Play(disc360_cdda& player)
@@ -182,8 +195,8 @@ namespace
     }
 }
 
-disc360_result disc360_cdda_open_with_output(uint32_t first_track, const disc360_pcm_output* output,
-                                              disc360_cdda** out)
+disc360_result OpenCdda(uint32_t first_track, const disc360_toc* expected,
+                        const disc360_pcm_output* output, disc360_cdda** out)
 {
     if (!out) return E_INVALIDARG;
     *out = NULL;
@@ -195,6 +208,14 @@ disc360_result disc360_cdda_open_with_output(uint32_t first_track, const disc360
     player->output = *output;
     HRESULT result = disc360_drive_open(&player->drive);
     if (result == S_OK) result = disc360_drive_read_toc(player->drive, &player->toc);
+    if (result == S_OK && expected)
+    {
+        disc360_tray_state tray = DISC360_TRAY_UNKNOWN;
+        disc360_drive_get_tray_state(&tray);
+        if (!SameToc(*expected, player->toc) ||
+            (tray != DISC360_TRAY_UNKNOWN && tray != DISC360_TRAY_CLOSED))
+            result = HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED);
+    }
     if (result == S_OK)
     {
         unsigned index = NextAudio(player->toc, 0);
@@ -221,6 +242,12 @@ disc360_result disc360_cdda_open_with_output(uint32_t first_track, const disc360
     if (result == S_OK) *out = player;
     else disc360_cdda_close(player);
     return result;
+}
+
+disc360_result disc360_cdda_open_with_output(uint32_t first_track, const disc360_pcm_output* output,
+                                              disc360_cdda** out)
+{
+    return OpenCdda(first_track, NULL, output, out);
 }
 
 void disc360_cdda_close(disc360_cdda* player)

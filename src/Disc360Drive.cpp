@@ -198,6 +198,133 @@ disc360_result disc360_drive_read_toc(disc360_drive* drive, disc360_toc* out)
     return drive->optical.ReadToc(*out);
 }
 
+namespace
+{
+    unsigned Be16(const BYTE* data)
+    {
+        return (unsigned(data[0]) << 8) | data[1];
+    }
+
+    bool ValidCdTextPack(const BYTE* pack)
+    {
+        uint16_t crc = 0;
+        for (unsigned i = 0; i < 16; ++i)
+        {
+            crc ^= uint16_t(pack[i]) << 8;
+            for (unsigned bit = 0; bit < 8; ++bit)
+                crc = uint16_t((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0));
+        }
+        return (crc ^ 0xFFFF) == Be16(pack + 16);
+    }
+
+    bool DecodeCdText(const BYTE* first, const BYTE* end, BYTE type,
+                      char (&out)[DISC360_MAX_TRACKS + 1][128])
+    {
+        char value[128] = {};
+        unsigned length = 0, track = 0;
+        bool found = false;
+        for (const BYTE* pack = first; pack < end; pack += 18)
+        {
+            if (pack[0] != type || (pack[3] & 0x70)) continue;
+            if ((pack[3] & 0x80) || !ValidCdTextPack(pack)) return false;
+            const unsigned offset = pack[3] & 15;
+            if (offset)
+            {
+                if (pack[1] != track || offset != (length < 15 ? length : 15)) return false;
+            }
+            else
+            {
+                track = pack[1];
+                length = 0;
+            }
+            for (unsigned i = 4; i < 16 && track <= DISC360_MAX_TRACKS; ++i)
+            {
+                const BYTE ch = pack[i];
+                if (ch)
+                {
+                    if ((ch < 32 && ch != '\t') || ch == 127 || (ch >= 128 && ch < 160))
+                        return false;
+                    if (length < sizeof(value) - 1) value[length++] = char(ch);
+                }
+                else
+                {
+                    if (length)
+                    {
+                        value[length] = '\0';
+                        if (track && length == 1 && value[0] == '\t')
+                            memcpy(out[track], out[track - 1], sizeof(out[track]));
+                        else if (!strchr(value, '\t'))
+                            memcpy(out[track], value, length + 1);
+                        found = found || out[track][0] != '\0';
+                    }
+                    length = 0;
+                    ++track;
+                }
+            }
+        }
+        return found;
+    }
+
+    HRESULT ReadCdSubchannelId(disc360_drive* drive, unsigned track, char* out, unsigned length)
+    {
+        if (!drive || !out || track > DISC360_MAX_TRACKS) return E_INVALIDARG;
+        out[0] = '\0';
+        const BYTE format = track ? 3 : 2;
+        __declspec(align(16)) BYTE data[24] = {};
+        const BYTE command[] = {0x42, 0, 0x40, format, 0, 0, BYTE(track), 0, sizeof(data), 0};
+        BYTE sense[18];
+        unsigned bytes = 0;
+        const HRESULT hr = drive->optical.ReadOpticalInfo(command, sizeof(command), data, sizeof(data), bytes, sense);
+        if (hr != S_OK) return hr;
+        if (bytes < 9 + length || Be16(data + 2) < 5 + length || data[4] != format ||
+            !(data[8] & 0x80) || (track && data[6] != track)) return S_FALSE;
+        bool nonzero = false;
+        for (unsigned i = 0; i < length; ++i)
+        {
+            const BYTE ch = data[9 + i];
+            const bool digit = ch >= '0' && ch <= '9';
+            if (!digit && !(track && i < 5 && ch >= 'A' && ch <= 'Z')) return S_FALSE;
+            nonzero = nonzero || ch != '0';
+        }
+        if (!nonzero) return S_FALSE;
+        memcpy(out, data + 9, length);
+        out[length] = '\0';
+        return S_OK;
+    }
+}
+
+disc360_result disc360_drive_read_cd_text(disc360_drive* drive, disc360_cd_text* out)
+{
+    if (!drive || !out) return E_INVALIDARG;
+    memset(out, 0, sizeof(*out));
+    // One request is enough for the first language block (up to 256 packs).
+    __declspec(align(16)) BYTE data[4 + 256 * 18] = {};
+    const BYTE command[] = {0x43, 0, 5, 0, 0, 0, 0, BYTE(sizeof(data) >> 8), BYTE(sizeof(data)), 0};
+    BYTE sense[18];
+    unsigned bytes = 0;
+    const HRESULT hr = drive->optical.ReadOpticalInfo(command, sizeof(command), data, sizeof(data), bytes, sense);
+    if (hr != S_OK) return hr;
+    const unsigned declared = Be16(data) + 2;
+    const unsigned size = declared < bytes ? declared : bytes;
+    if (size < 22) return S_FALSE;
+    const BYTE* end = data + 4 + ((size - 4) / 18) * 18;
+    const bool title = DecodeCdText(data + 4, end, 0x80, out->titles);
+    const bool performer = DecodeCdText(data + 4, end, 0x81, out->performers);
+    if (!title) memset(out->titles, 0, sizeof(out->titles));
+    if (!performer) memset(out->performers, 0, sizeof(out->performers));
+    return title || performer ? S_OK : S_FALSE;
+}
+
+disc360_result disc360_drive_read_cd_mcn(disc360_drive* drive, char out[14])
+{
+    return ReadCdSubchannelId(drive, 0, out, 13);
+}
+
+disc360_result disc360_drive_read_cd_isrc(disc360_drive* drive, uint32_t track, char out[13])
+{
+    return track ? ReadCdSubchannelId(drive, track, out, 12) : E_INVALIDARG;
+}
+
 disc360_result disc360_drive_read_sectors(disc360_drive* drive, uint64_t lba,
     uint32_t sectors, void* data, uint32_t capacity, uint32_t* bytes_read)
 {
