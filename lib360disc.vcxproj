@@ -39,7 +39,6 @@
     <IntDir>$(MSBuildProjectDirectory)\build\obj\$(Configuration)\</IntDir>
     <TargetName>360DVD</TargetName>
     <DvdLibraries Condition="'$(DvdLibraries)' == ''">$(MSBuildProjectDirectory)\build\libdvd360.a</DvdLibraries>
-    <ImageXexOutput>$(OutDir)360DVD.xex</ImageXexOutput>
     <LinkIncremental>false</LinkIncremental>
     <RemoteRoot>hdd:\360DVD</RemoteRoot>
   </PropertyGroup>
@@ -58,7 +57,7 @@
       <ExceptionHandling>false</ExceptionHandling>
       <RuntimeTypeInfo>false</RuntimeTypeInfo>
       <BufferSecurityCheck>false</BufferSecurityCheck>
-      <AdditionalIncludeDirectories>port\xbox360\include;port\xbox360;deps\libdvdread\src;deps\libdvdread\src\dvdread;deps\libdvdread\src\file;deps\libdvdnav\src;deps\libdvdnav\src\dvdnav;deps\libdvdnav\src\vm;deps\libdvdcss\src;deps\libdvdcss\src\dvdcss;src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>include;port\xbox360\include;port\xbox360;deps\libdvdread\src;deps\libdvdread\src\dvdread;deps\libdvdread\src\file;deps\libdvdnav\src;deps\libdvdnav\src\dvdnav;deps\libdvdnav\src\vm;deps\libdvdcss\src;deps\libdvdcss\src\dvdcss;src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>DVD360_FFMPEG_ALTIVEC;_XBOX;XBOX;HAVE_CONFIG_H;_XBOX_CRT_DEPRECATE_INSECURE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
@@ -117,32 +116,50 @@
       <PreprocessorDefinitions>DVD360_PERF_LOGGING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
-  <ItemGroup Condition="'$(FfmpegBuildDir)' != ''">
+  <ItemDefinitionGroup Condition="'$(PlaybackLibrary)' == 'true'">
+    <ClCompile>
+      <PreprocessorDefinitions>DVD360_PLAYBACK_LIBRARY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(FfmpegBuildDir)' != '' And '$(CdExtractOnly)' != 'true'">
     <ClCompile Include="src\FfmpegFileIo.cpp" />
-    <ClCompile Include="src\FfmpegThreadPlatform.cpp" />
+    <ClCompile Include="src\DvdNavInput.cpp" />
     <ClCompile Include="src\PlaybackOsd.cpp" />
     <ClCompile Include="src\FfmpegAudio.cpp" />
-    <ClCompile Include="src\CdRip.cpp">
+    <ClCompile Include="src\CdLookup.cpp">
       <AdditionalIncludeDirectories>$(BearSslRoot)\inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
+    <ClCompile Include="src\CdRipLegacy.cpp" />
     <ClCompile Include="src\DvdEmbeddedResources.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="src\main.cpp">
-      <CompileAs>CompileAsCpp</CompileAs>
-    </ClCompile>
-    <ClCompile Include="src\CdDiscScene.cpp">
+    <ClCompile Include="src\FfmpegThreadPlatform.cpp" />
+    <ClCompile Include="src\CdRip.cpp" />
+    <ClCompile Include="src\CdDiscId.cpp" />
+    <ClCompile Include="src\CdDiagnostics.cpp" />
+    <ClCompile Include="src\Disc360CdExtract.cpp" />
+    <ClCompile Include="src\XboxOpticalDrive.cpp" />
+    <ClCompile Include="src\Disc360Drive.cpp" />
+    <ClCompile Include="src\Disc360Xam.cpp" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CdExtractOnly)' != 'true'">
+    <ClCompile Include="src\Dvd360Playback.cpp">
       <CompileAs>CompileAsCpp</CompileAs>
     </ClCompile>
     <ClCompile Include="src\DvdFrameProbe.cpp" />
-    <ClCompile Include="src\DvdLogoBounce.cpp">
-      <CompileAs>CompileAsCpp</CompileAs>
-    </ClCompile>
+    <ClCompile Include="src\Disc360DvdSession.cpp" />
+    <ClCompile Include="src\Disc360DvdNative.cpp" />
+    <ClCompile Include="src\DvdD3dOutput.cpp" />
+    <ClCompile Include="src\DvdXAudioOutput.cpp" />
+    <ClCompile Include="src\DvdFrameOsd.cpp" />
+    <ClCompile Include="src\Disc360DvdOsd.cpp" />
+    <ClCompile Include="src\Disc360CdLookup.cpp" />
     <ClCompile Include="src\XboxDvdStream.cpp">
       <CompileAs>CompileAsCpp</CompileAs>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\Dvd360Playback.h" />
     <ClInclude Include="src\DvdLogoBounce.h" />
     <ClInclude Include="src\CdDiscScene.h" />
     <ClInclude Include="src\DvdFrameProbe.h" />

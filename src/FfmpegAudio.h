@@ -1,7 +1,7 @@
 #pragma once
 
 #include <xtl.h>
-#include <xaudio2.h>
+#include <lib360disc/dvd_session.h>
 
 struct AVCodecContext;
 struct AVFrame;
@@ -12,7 +12,7 @@ struct SwrContext;
 class FfmpegAudio
 {
 public:
-    FfmpegAudio();
+    explicit FfmpegAudio(const disc360_dvd_pcm_output& output);
     ~FfmpegAudio();
     HRESULT Open(const AVStream& stream);
     HRESULT Decode(const AVPacket* packet, HANDLE stop);
@@ -29,9 +29,9 @@ public:
 private:
     HRESULT Convert(const AVFrame* input, HANDLE stop);
     enum { Rate = 48000, Slots = 32, SlotSamples = 4096, Channels = 2 };
-    IXAudio2* m_engine;
-    IXAudio2MasteringVoice* m_master;
-    IXAudio2SourceVoice* m_voice;
+    disc360_dvd_pcm_output m_output;
+    void* m_stream;
+    bool m_outputOpen;
     AVCodecContext* m_codec;
     AVFrame* m_frame;
     SwrContext* m_resample;

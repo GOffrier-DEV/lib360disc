@@ -1,11 +1,9 @@
 [submodule "deps/libdvdread"]
 	path = deps/libdvdread
-	url = ../360DVD.git
-	branch = libdvdread-xbox
+	url = https://github.com/GOffrier-DEV/libdvdread.git
 [submodule "deps/libdvdnav"]
 	path = deps/libdvdnav
-	url = ../360DVD.git
-	branch = libdvdnav-xbox
+	url = https://github.com/GOffrier-DEV/libdvdnav.git
 [submodule "deps/libdvdcss"]
 	path = deps/libdvdcss
 	url = https://code.videolan.org/videolan/libdvdcss.git
@@ -13,3 +11,6 @@
 [submodule "deps/ffmpeg"]
 	path = deps/ffmpeg
 	url = https://github.com/FFmpeg/FFmpeg.git
+[submodule "deps/bearssl"]
+	path = deps/bearssl
+	url = https://www.bearssl.org/git/BearSSL

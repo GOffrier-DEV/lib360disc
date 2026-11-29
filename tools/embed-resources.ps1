@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Directory,
     [Parameter(Mandatory=$true)][string]$Assets,
-    [Parameter(Mandatory=$true)][string]$RxdkRoot
+    [Parameter(Mandatory=$true)][string]$RxdkRoot,
+    [switch]$PlaybackLibrary
 )
 $ErrorActionPreference = 'Stop'
 $null = New-Item -ItemType Directory -Force -Path $Directory
@@ -9,6 +10,7 @@ $blades = Join-Path $Assets 'Blades'
 $converter = Join-Path $RxdkRoot 'bin\win32\xui2bin.exe'
 $files = @(
     foreach ($layout in Get-ChildItem -LiteralPath $blades -Filter '*.xui' -File | Sort-Object Name) {
+        if ($PlaybackLibrary -and $layout.BaseName -eq 'NoDisc') { continue }
         $compiled = Join-Path $Directory ($layout.BaseName + '.xur')
         & $converter $layout.FullName $compiled | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Failed to compile $($layout.FullName)" }
@@ -16,10 +18,12 @@ $files = @(
     }
     Get-ChildItem -LiteralPath $blades -File |
         Where-Object { $_.Extension -in '.png', '.ttf' } | Sort-Object Name
-    Get-Item -LiteralPath (Join-Path $Assets 'dvd-video-logo.bmp')
-    Get-Item -LiteralPath (Join-Path $Assets 'DVD-plus-CD-original.png')
-    Get-Item -LiteralPath (Join-Path $Assets 'compact-disc.bin')
-    Get-Item -LiteralPath (Join-Path $Assets 'compact-disc.png')
+    if (-not $PlaybackLibrary) {
+        Get-Item -LiteralPath (Join-Path $Assets 'dvd-video-logo.bmp')
+        Get-Item -LiteralPath (Join-Path $Assets 'DVD-plus-CD-original.png')
+        Get-Item -LiteralPath (Join-Path $Assets 'compact-disc.bin')
+        Get-Item -LiteralPath (Join-Path $Assets 'compact-disc.png')
+    }
 )
 $header = Join-Path $Directory 'DvdEmbeddedData.inc'
 $writer = New-Object IO.StreamWriter($header, $false, [Text.Encoding]::ASCII)

@@ -4,20 +4,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <memory>
 
+#ifdef DVD360_PLAYBACK_LIBRARY
+#include "Dvd360Playback.h"
+extern "C" {
+#include <libavutil/log.h>
+}
+#else
 #include "DvdLogoBounce.h"
 #include "CdDiscScene.h"
+#endif
 #include "CdRip.h"
 #include "DvdFrameProbe.h"
 #include "PlaybackAffinity.h"
 #include "PlaybackOsd.h"
 #include "XboxDvdStream.h"
+#include "../include/lib360disc/xam.h"
 #include <dvdread/dvd_udf.h>
 #include <limits.h>
-
-extern "C" HRESULT __stdcall XexGetModuleHandle(char* moduleName, HANDLE* module);
-extern "C" HRESULT __stdcall XexGetProcedureAddress(HANDLE module, DWORD ordinal,
-                                                      void* procedure);
 
 extern "C" unsigned dvd360_css_verified_sessions();
 extern "C" int32_t dvd360_css_last_error();
@@ -52,157 +57,7 @@ namespace
         LeaveCriticalSection(&bootLogLock);
 #endif
     }
-    // XAM normally responds to an optical-tray removal by launching its
-    // dashboard fallback, which terminates the current title. We retain
-    // XAM's media-change broadcast (360DVD consumes that to enter No Disc)
-    // and suppress only that fallback launch call.
-    //
-    // This is deliberately build-locked.  Never write a guessed address:
-    // XAM's image base comes from its loaded-module entry and the instruction
-    // and neighboring instructions must match a known XAM image.
-    typedef HRESULT (*DmSetMemoryFn)(void* destination, DWORD size,
-                                     const void* source, DWORD* written);
 
-    struct LdrDataTableEntryPrefix
-    {
-        DWORD ignored[7];
-        void* imageBase;
-        DWORD imageSize;
-    };
-
-    bool InstallEjectTitleExitPatch()
-    {
-        static const struct
-        {
-            DWORD offset, call, after;
-            bool directWrite;
-            const char* build;
-        } candidates[] = {
-            {0x17DCDCu, 0x4BFF11F5u, 0x48000094u, false, "17489-dev"},
-            {0x0BE448u, 0x4BFF2929u, 0x48000094u, true, "17559"}
-        };
-        static const DWORD kPowerPcNop = 0x60000000u;
-        static const DWORD kDmSetMemoryOrdinal = 40;
-
-        HANDLE xam = NULL;
-        char xamName[] = "xam.xex";
-        if (XexGetModuleHandle(xamName, &xam) != 0 || !xam)
-        {
-            BootLog("Eject patch: xam.xex module unavailable", E_FAIL);
-            return false;
-        }
-
-        const auto* entry = static_cast<const LdrDataTableEntryPrefix*>(xam);
-        char diagnostic[160];
-        sprintf_s(diagnostic, sizeof(diagnostic), "Eject patch: XAM base=%08X size=%08X",
-                  static_cast<unsigned>(reinterpret_cast<ULONG_PTR>(entry->imageBase)),
-                  static_cast<unsigned>(entry->imageSize));
-        BootLog(diagnostic);
-        volatile DWORD* site = NULL;
-        DWORD instruction = 0;
-        bool directWrite = false;
-        for (const auto& candidate : candidates)
-        {
-            if (!entry->imageBase || entry->imageSize < candidate.offset + 8)
-                continue;
-            auto* address = reinterpret_cast<volatile DWORD*>(
-                static_cast<BYTE*>(entry->imageBase) + candidate.offset);
-            const DWORD word = *address;
-            sprintf_s(diagnostic, sizeof(diagnostic),
-                      "Eject patch: %s +%06X words=%08X %08X %08X %08X",
-                      candidate.build, static_cast<unsigned>(candidate.offset),
-                      static_cast<unsigned>(address[-2]), static_cast<unsigned>(address[-1]),
-                      static_cast<unsigned>(word), static_cast<unsigned>(address[1]));
-            BootLog(diagnostic);
-            if (address[-2] != 0x38A00000u || address[-1] != 0x38800000u ||
-                address[1] != candidate.after ||
-                (word != candidate.call && word != kPowerPcNop))
-                continue;
-            site = address;
-            instruction = word;
-            directWrite = candidate.directWrite;
-            char message[96];
-            sprintf_s(message, sizeof(message), "Eject patch: matched XAM %s", candidate.build);
-            BootLog(message);
-            break;
-        }
-        if (!site)
-        {
-            BootLog("Eject patch: unrecognized XAM build", E_FAIL);
-            return false;
-        }
-        if (instruction == kPowerPcNop)
-        {
-            BootLog("Eject patch: XAM tray fallback launch already disabled");
-            return true;
-        }
-
-        // Retail/RGH 17559's small XBDM does not export DmSetMemory. Its XAM
-        // image has already been identified by the exact surrounding code, so
-        // write only the single, verified instruction directly. Clear the
-        // instruction cache range before this code can be reached on eject.
-        if (directWrite)
-        {
-            BootLog("Eject patch: directly writing verified 17559 XAM site");
-            *site = kPowerPcNop;
-            // RXDK's clang runtime does not provide __clear_cache.  Perform
-            // the PPC data-to-instruction-cache handoff explicitly.
-            __asm__ volatile(
-                "dcbst 0, %0\n\t"
-                "sync\n\t"
-                "icbi 0, %0\n\t"
-                "sync\n\t"
-                "isync"
-                : : "r"(site) : "memory");
-            if (*site != kPowerPcNop)
-            {
-                BootLog("Eject patch: direct XAM write verification failed", E_FAIL);
-                return false;
-            }
-            BootLog("Eject patch: XAM tray fallback launch disabled");
-            return true;
-        }
-
-        HANDLE xbdm = NULL;
-        void* procedure = NULL;
-        char xbdmName[] = "xbdm.xex";
-        const HRESULT moduleStatus = XexGetModuleHandle(xbdmName, &xbdm);
-        if (moduleStatus != 0)
-        {
-            BootLog("Eject patch: xbdm.xex lookup failed", moduleStatus);
-            return false;
-        }
-        if (!xbdm)
-        {
-            BootLog("Eject patch: xbdm.xex lookup returned a null handle", E_FAIL);
-            return false;
-        }
-        const HRESULT exportStatus = XexGetProcedureAddress(xbdm, kDmSetMemoryOrdinal, &procedure);
-        if (exportStatus != 0)
-        {
-            BootLog("Eject patch: XBDM ordinal 40 lookup failed", exportStatus);
-            return false;
-        }
-        if (!procedure)
-        {
-            BootLog("Eject patch: XBDM ordinal 40 resolved to a null pointer", E_FAIL);
-            return false;
-        }
-
-        DWORD written = 0;
-        const HRESULT result = reinterpret_cast<DmSetMemoryFn>(procedure)(
-            const_cast<DWORD*>(site),
-            sizeof(kPowerPcNop), &kPowerPcNop, &written);
-        if (FAILED(result) || written != sizeof(kPowerPcNop) || *site != kPowerPcNop)
-        {
-            BootLog("Eject patch: XAM write verification failed",
-                    FAILED(result) ? result : E_FAIL);
-            return false;
-        }
-
-        BootLog("Eject patch: XAM tray fallback launch disabled");
-        return true;
-    }
 
     class CdAudioPlayer
     {
@@ -287,7 +142,7 @@ namespace
             editions = {};
             metadataReported = false;
             free(metadata.cover);
-            metadata = {};
+            memset(&metadata, 0, sizeof(metadata));
             free(lookup.response);
             lookup = {};
             thread = stop = ripCancel = NULL;
@@ -561,6 +416,7 @@ namespace
     {
     public:
         PlaybackLog() : wake(NULL), thread(NULL), pending(false), stopping(false) {}
+        ~PlaybackLog() { Close(); }
 
         void Open()
         {
@@ -931,15 +787,24 @@ namespace
 #endif
     }
 
-    __attribute__((optnone)) int Run()
+    __attribute__((optnone))
+#ifdef DVD360_PLAYBACK_LIBRARY
+    HRESULT Run(Dvd360ContinuePlayback keepPlaying, void* context)
+#else
+    int Run()
+#endif
     {
+#ifdef DVD360_PLAYBACK_LIBRARY
+        if (keepPlaying && !keepPlaying(context)) return S_OK;
+#endif
         BootLog("360DVD boot");
-        InstallEjectTitleExitPatch();
+#ifndef DVD360_PLAYBACK_LIBRARY
         if (PlaybackAffinity::Enabled())
         {
             PlaybackAffinity::Pin(PlaybackAffinity::Renderer);
             BootLog("Playback affinity: render=5 decode=2 reader=0");
         }
+#endif
         D3DPRESENT_PARAMETERS present;
         ZeroMemory(&present, sizeof(present));
         present.BackBufferWidth = PlaybackOsd::SceneWidth;
@@ -954,7 +819,11 @@ namespace
         if (!d3d)
         {
             BootLog("Direct3DCreate9 failed");
+#ifdef DVD360_PLAYBACK_LIBRARY
+            return E_FAIL;
+#else
             return 1;
+#endif
         }
 
         IDirect3DDevice9* device = NULL;
@@ -964,8 +833,18 @@ namespace
         if (FAILED(hr) || !device)
         {
             BootLog("CreateDevice failed", hr);
+#ifdef DVD360_PLAYBACK_LIBRARY
+            return FAILED(hr) ? hr : E_FAIL;
+#else
             return 2;
+#endif
         }
+
+        struct DeviceOwner
+        {
+            IDirect3DDevice9* device;
+            ~DeviceOwner() { device->Release(); }
+        } deviceOwner = {device};
 
         D3DVIEWPORT9 viewport;
         viewport.X = 0;
@@ -974,43 +853,65 @@ namespace
         viewport.Height = present.BackBufferHeight;
         viewport.MinZ = 0.0f;
         viewport.MaxZ = 1.0f;
-        if (FAILED(device->SetViewport(&viewport)))
+        hr = device->SetViewport(&viewport);
+        if (FAILED(hr))
         {
             BootLog("SetViewport failed");
-            device->Release();
+#ifdef DVD360_PLAYBACK_LIBRARY
+            return hr;
+#else
             return 2;
+#endif
         }
 
+#ifndef DVD360_PLAYBACK_LIBRARY
         DvdLogoBounce animation;
         if (!animation.Startup(device, (int)present.BackBufferWidth,
                                (int)present.BackBufferHeight))
         {
             BootLog("DVD logo startup failed");
-            device->Release();
             return 3;
         }
 
         BootLog("DVD logo rendering");
+#endif
         DvdFrameProbe frame;
         const DWORD discMediaChanged = 0x8000000D;
-        const HANDLE discListener = XNotifyCreateListener(XNOTIFY_SYSTEM);
+        struct DiscListener
+        {
+            HANDLE handle;
+            ~DiscListener()
+            {
+                if (handle && handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+            }
+        } listener = { XNotifyCreateListener(XNOTIFY_SYSTEM) };
+        const HANDLE discListener = listener.handle;
         BootLog("Opening optical DVD at First Play");
         const DWORD firstPlayStart = GetTickCount();
+#ifndef DVD360_PLAYBACK_LIBRARY
         device->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
         if (SUCCEEDED(device->BeginScene()))
         {
             device->EndScene();
             device->Present(NULL, NULL, NULL, NULL);
         }
+#endif
         const HRESULT discStatus = frame.DecodeMpeg2(device);
         char firstPlayTiming[112];
         sprintf_s(firstPlayTiming, sizeof(firstPlayTiming), "First Play attempt completed: %lu ms",
                   GetTickCount() - firstPlayStart);
         BootLog(firstPlayTiming, discStatus);
         const bool discPlayback = discStatus == S_OK;
-        CdAudioPlayer cdAudio;
+        std::unique_ptr<CdAudioPlayer> cdAudioStorage(new CdAudioPlayer());
+        if (!cdAudioStorage) return E_OUTOFMEMORY;
+        CdAudioPlayer& cdAudio = *cdAudioStorage;
+#ifndef DVD360_PLAYBACK_LIBRARY
         CdDiscScene cdScene;
+#endif
         const bool cdPlayback = !discPlayback && cdAudio.Start();
+#ifdef DVD360_PLAYBACK_LIBRARY
+        if (!discPlayback && !cdPlayback) return S_FALSE;
+#endif
         bool showFrame = discPlayback;
         bool compressed = discPlayback;
         BootLog(discPlayback ? "DVD First Play stream primed" : "DVD First Play startup failed", discStatus);
@@ -1026,7 +927,7 @@ namespace
             BootLog(startup);
         }
         bool embeddedAudio = false;
-#ifdef DVD360_LOGGING
+#if defined(DVD360_LOGGING) && !defined(DVD360_PLAYBACK_LIBRARY)
         // Do not run a second authentication session during playback.
         if (!discPlayback)
         {
@@ -1038,10 +939,16 @@ namespace
                 ProbeLog("thread creation failed", GetLastError());
         }
 #endif
+#ifdef DVD360_PLAYBACK_LIBRARY
+        std::unique_ptr<PlaybackOsd> overlay(new PlaybackOsd);
+        if (!overlay) return E_OUTOFMEMORY;
+        PlaybackOsd& osd = *overlay;
+#else
         static PlaybackOsd osd;
+#endif
         osd.ResetCdFocus();
         unsigned subtitleCount = frame.SubtitleCount();
-        const HRESULT osdStatus = osd.Open(device);
+        HRESULT osdStatus = osd.Open(device);
         bool osdReady = false;
         if (osdStatus == S_OK)
         {
@@ -1049,7 +956,11 @@ namespace
             const HRESULT stockStatus = osd.OpenStock(device, &present, stage);
             BootLog(stage, stockStatus);
             osdReady = stockStatus == S_OK;
+            osdStatus = stockStatus;
         }
+#ifdef DVD360_PLAYBACK_LIBRARY
+        if (!osdReady) return FAILED(osdStatus) ? osdStatus : E_FAIL;
+#endif
         if (FAILED(osdStatus))
             BootLog("Playback overlay unavailable", osdStatus);
         if (osdReady)
@@ -1085,25 +996,30 @@ namespace
         char audioStartLog[96] = {};
         HRESULT audioStartStatus = S_OK;
         bool switchingAudio = false;
-        // XAM's disc-change broadcast carries zero when media is removed.
-        bool noDisc = !discPlayback && !cdPlayback;
         LONG displayedRipProgress = 0;
+        unsigned editionIndex = 0;
+        const LONGLONG removalCheckInterval = frequency.QuadPart / 4;
+        LONGLONG nextRemovalCheck = previous.QuadPart + removalCheckInterval;
+#ifndef DVD360_PLAYBACK_LIBRARY
+        bool noDisc = !discPlayback && !cdPlayback;
         const LONGLONG screensaverDelay = 5 * 60 * frequency.QuadPart;
         LONGLONG noDiscSince = previous.QuadPart;
         const LONGLONG discProbeInterval = 2 * frequency.QuadPart;
         LONGLONG nextDiscProbe = previous.QuadPart + discProbeInterval;
         // Keep removal detection responsive without opening the drive on
         // every rendered frame. Reinsertion probes remain less frequent.
-        const LONGLONG removalCheckInterval = frequency.QuadPart / 4;
-        LONGLONG nextRemovalCheck = previous.QuadPart + removalCheckInterval;
         if (noDisc)
         {
             animation.Center();
             if (osdReady) osd.ShowNoDisc();
         }
+#endif
 
         for (;;)
         {
+#ifdef DVD360_PLAYBACK_LIBRARY
+            if (keepPlaying && !keepPlaying(context)) return S_OK;
+#endif
             LARGE_INTEGER now;
             QueryPerformanceCounter(&now);
             const float elapsed = (float)(now.QuadPart - previous.QuadPart) /
@@ -1123,7 +1039,11 @@ namespace
             }
             // Still menus and paused playback may issue no sector reads.
             // Poll the drive independently of the decoder and XAM events.
-            if (!noDisc && !mediaRemoved && now.QuadPart >= nextRemovalCheck)
+            if (
+#ifndef DVD360_PLAYBACK_LIBRARY
+                !noDisc &&
+#endif
+                !mediaRemoved && now.QuadPart >= nextRemovalCheck)
             {
                 mediaRemoved = XboxDvdStream::DriveReportsNoMedia();
                 LARGE_INTEGER checked;
@@ -1131,6 +1051,10 @@ namespace
                 nextRemovalCheck = checked.QuadPart + removalCheckInterval;
             }
             const bool cdWorkerExited = cdAudio.WorkerExited();
+#ifdef DVD360_PLAYBACK_LIBRARY
+            if (mediaRemoved) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+            if (cdWorkerExited) return E_FAIL;
+#else
             if (!noDisc && (mediaRemoved || cdWorkerExited))
             {
                 noDisc = true;
@@ -1188,6 +1112,7 @@ namespace
                     playbackLog.Open();
                 }
             }
+#endif
             if (cdAudio.HasDisc())
             {
                 if (const char* connection = cdAudio.TakeConnectionResult())
@@ -1199,7 +1124,6 @@ namespace
                     osd.SetCdRipStatus(result);
                 if (cdAudio.TakeMetadataResult() && !cdAudio.Ripping())
                     osd.SetCdRipStatus("Y: Rip Disc to WAV");
-                static unsigned editionIndex = 0;
                 const CdEditionPicker* choices = cdAudio.EditionChoices();
                 const PlaybackOsd::Action action = osd.UpdateCd(choices != NULL);
                 if (choices)
@@ -1230,7 +1154,13 @@ namespace
                     editionIndex = 0;
                     osd.SetCdEditionPopup(NULL);
                 }
-                if (!choices && action == PlaybackOsd::CancelRip) cdAudio.CancelRip();
+                if (!choices && action == PlaybackOsd::CancelRip)
+                {
+#ifdef DVD360_PLAYBACK_LIBRARY
+                    if (!cdAudio.Ripping()) return S_OK;
+#endif
+                    cdAudio.CancelRip();
+                }
                 if (!choices && action == PlaybackOsd::RipDisc && cdAudio.MetadataPending())
                     osd.SetCdRipStatus("Looking up CD metadata...");
                 else if (!choices && action == PlaybackOsd::RipDisc && cdAudio.RequestRip())
@@ -1303,12 +1233,14 @@ namespace
                 {
                     userStopped = playbackEnded = true;
                     showFrame = false;
+#ifndef DVD360_PLAYBACK_LIBRARY
                     noDisc = true;
                     noDiscSince = now.QuadPart;
                     animation.Center();
                     frame.Stop();
                     if (osdReady) osd.ShowNoDisc();
                     nextDiscProbe = now.QuadPart + discProbeInterval;
+#endif
                 }
                 else if (action == PlaybackOsd::PreviousChapter)
                     frame.DiscMenuInput(DvdMenuPreviousChapter);
@@ -1318,6 +1250,10 @@ namespace
                     frame.DiscMenuInput(DvdMenuSeekBackward);
                 else if (action == PlaybackOsd::SeekForward)
                     frame.DiscMenuInput(DvdMenuSeekForward);
+                else if (action == PlaybackOsd::NextAngle)
+                    frame.DiscMenuInput(DvdMenuNextAngle);
+                else if (action == PlaybackOsd::RepeatAB)
+                    frame.DiscMenuInput(DvdMenuRepeatAB);
                 else if (action == PlaybackOsd::DisplayMode)
                     displayMode = (displayMode + 1) % PlaybackOsd::DisplayModeCount;
                 else if (action == PlaybackOsd::ToggleZoom)
@@ -1384,6 +1320,10 @@ namespace
                 }
                 else if (FAILED(status))
                 {
+#ifdef DVD360_PLAYBACK_LIBRARY
+                    playbackEnded = true;
+                    showFrame = false;
+#else
                     // An eject can reach FFmpeg as a read failure before (or
                     // instead of) XAM's media-change notification. Keep the
                     // title alive and use the normal idle re-probe path.
@@ -1397,13 +1337,16 @@ namespace
                     if (osdReady) osd.ShowNoDisc();
                     BootLog("DVD stream lost; awaiting replacement media", status);
                     nextDiscProbe = now.QuadPart + discProbeInterval;
+#endif
                 }
             }
             LARGE_INTEGER advanceEnd;
             QueryPerformanceCounter(&advanceEnd);
+#ifndef DVD360_PLAYBACK_LIBRARY
             const bool screensaver = noDisc &&
                 now.QuadPart - noDiscSince >= screensaverDelay;
             if (screensaver) animation.Update(elapsed);
+#endif
             device->Clear(0, NULL, D3DCLEAR_TARGET, 0xFF000000, 1.0f, 0);
             bool drewVideo = false;
             if (SUCCEEDED(device->BeginScene()))
@@ -1420,6 +1363,7 @@ namespace
                                              present.BackBufferHeight, displayMode);
                     }
                 }
+#ifndef DVD360_PLAYBACK_LIBRARY
                 else if (!cdAudio.HasDisc() ||
                          !cdScene.Draw(device, !cdAudio.Paused(), elapsed))
                 {
@@ -1427,10 +1371,14 @@ namespace
                     else if (noDisc) animation.RenderNoDisc();
                     else animation.Render(false);
                 }
+#endif
                 device->EndScene();
+#ifndef DVD360_PLAYBACK_LIBRARY
                 if (osdReady && noDisc)
                     osd.DrawNoDisc();
-                else if (osdReady && cdAudio.HasDisc())
+                else
+#endif
+                if (osdReady && cdAudio.HasDisc())
                     osd.DrawCd(cdAudio.Paused(), elapsed);
                 else if (osdReady && showFrame && capture && !playbackEnded)
                     osd.DrawStock(paused, elapsed, playbackSeconds, playbackDuration,
@@ -1440,6 +1388,9 @@ namespace
             LARGE_INTEGER presentStart, presentEnd;
             QueryPerformanceCounter(&presentStart);
             const HRESULT presentStatus = device->Present(NULL, NULL, NULL, NULL);
+#ifdef DVD360_PLAYBACK_LIBRARY
+            if (FAILED(presentStatus)) return presentStatus;
+#endif
             QueryPerformanceCounter(&presentEnd);
             double embeddedMs = -1.0;
             unsigned audioBuffers = 0;
@@ -1568,27 +1519,34 @@ namespace
                           frame.ParseCalls(), parseMs,
                           frame.FramesReady() ? parseMs / frame.FramesReady() : 0.0);
                 BootLog(stats);
+#ifdef DVD360_PLAYBACK_LIBRARY
+                return FAILED(advanceStatus) ? advanceStatus : S_OK;
+#endif
             }
         }
-
-        if (discListener && discListener != INVALID_HANDLE_VALUE) CloseHandle(discListener);
-        animation.Shutdown();
-        osd.CloseStock();
-        device->Release();
-        return 0;
     }
 }
 
-void LogCdDiagnostic(const char* message, HRESULT status)
+static void LogLegacyCd(const char* message, HRESULT status)
 {
     BootLog(message, status, true);
 }
 
-int main()
+#ifdef DVD360_PLAYBACK_LIBRARY
+extern "C" HRESULT Dvd360PlayDisc(Dvd360ContinuePlayback keepPlaying, void* context)
 {
+    static volatile LONG playing = 0;
+    if (InterlockedCompareExchange(&playing, 1, 0) != 0)
+        return HRESULT_FROM_WIN32(ERROR_BUSY);
     InitializeCriticalSection(&bootLogLock);
+    SetCdDiagnosticSink(LogLegacyCd);
     InstallCdOffsetTable();
-    const int result = Run();
+    const int ffmpegLogLevel = av_log_get_level();
+    const HRESULT result = Run(keepPlaying, context);
+    av_log_set_level(ffmpegLogLevel);
+    SetCdDiagnosticSink(NULL);
     DeleteCriticalSection(&bootLogLock);
+    InterlockedExchange(&playing, 0);
     return result;
 }
+#endif

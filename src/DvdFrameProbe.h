@@ -1,8 +1,8 @@
 #ifndef DVD_FRAME_PROBE_H
 #define DVD_FRAME_PROBE_H
 
-#include <d3d9.h>
 #include <stdio.h>
+#include <lib360disc/dvd_session.h>
 #include "FfmpegFileIo.h"
 
 class PlaybackOsd;
@@ -12,7 +12,12 @@ class DvdFrameProbe
 public:
     DvdFrameProbe();
     ~DvdFrameProbe();
-    HRESULT DecodeMpeg2(IDirect3DDevice9* device);
+    HRESULT DecodeMpeg2(IDirect3DDevice9* device, int32_t title = 0, int32_t chapter = 0);
+    void ConfigureD3dOutput();
+    HRESULT Open(int32_t title, int32_t chapter, disc360_dvd_video_sink video, void* context,
+                 const disc360_dvd_pcm_output* audio, IDirect3DDevice9* device = NULL);
+    void DiscLocation(unsigned& title, unsigned& chapter) const;
+    void VisitSubtitles(unsigned track, double seconds, disc360_dvd_bitmap_sink sink, void* context);
     void Stop();
     HRESULT StartEmbeddedAudio();
     bool RequestNextAudioTrack();
@@ -95,6 +100,11 @@ private:
     const char* m_decodeMode;
     HRESULT LoadPlanes(IDirect3DDevice9* device, unsigned width, unsigned height,
                        const unsigned char* const planes[3], unsigned stride);
+    void ReleaseNativeVideo();
+    decltype(&DvdFrameProbe::LoadPlanes) m_upload;
+    decltype(&DvdFrameProbe::ReleaseNativeVideo) m_releaseVideo;
+    disc360_dvd_video_sink m_videoSink;
+    void* m_videoContext;
     DvdFrameProbe(const DvdFrameProbe&);
     DvdFrameProbe& operator=(const DvdFrameProbe&);
     IDirect3DTexture9* m_planes[3][3];

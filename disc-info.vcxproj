@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Xbox 360">
+      <Configuration>Debug</Configuration>
+      <Platform>Xbox 360</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Xbox 360">
+      <Configuration>Release</Configuration>
+      <Platform>Xbox 360</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectName>disc-info</ProjectName>
+    <ProjectGuid>{AA65DB77-352B-4A98-9625-D3258C014ED4}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>clang</PlatformToolset>
+    <RxdkClangXdkHeaders>true</RxdkClangXdkHeaders>
+    <RxdkClangCStd>c11</RxdkClangCStd>
+    <RxdkClangCppStd>c++14</RxdkClangCppStd>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup>
+    <TargetName Condition="'$(CdPlaybackExample)' != 'true'">disc-info</TargetName>
+    <TargetName Condition="'$(CdPlaybackExample)' == 'true'">cd-playback-smoke</TargetName>
+    <TargetName Condition="'$(CdExtractExample)' == 'true'">cd-extract-smoke</TargetName>
+    <TargetName Condition="'$(CdLookupExample)' == 'true'">cd-lookup-smoke</TargetName>
+    <TargetName Condition="'$(DvdNavExample)' == 'true'">dvd-nav-smoke</TargetName>
+    <TargetName Condition="'$(DvdDecodeExample)' == 'true'">dvd-decode-smoke</TargetName>
+    <TargetName Condition="'$(DvdSessionExample)' == 'true'">dvd-session-smoke</TargetName>
+    <HeadlessExample Condition="'$(CdExtractExample)' == 'true' Or '$(CdLookupExample)' == 'true' Or '$(DvdNavExample)' == 'true' Or '$(DvdDecodeExample)' == 'true'">true</HeadlessExample>
+    <ImageXexOutput>$(OutDir)$(TargetName).xex</ImageXexOutput>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <ExecutablePath>$(XEDK)\bin\win32;$(ExecutablePath)</ExecutablePath>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>port\xbox360\include;include;deps\libdvdnav\src;deps\libdvdread\src;deps\libdvdcss\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_XBOX;XBOX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ExceptionHandling>false</ExceptionHandling>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>$(DvdInfoLibrary);$(DvdLibraries);$(DriveLibrary);$(XamLibrary);$(RxdkHelperLib);xboxkrnl.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <ImageXex>
+      <ConfigurationFile>$(ProjectDir)xex.xml</ConfigurationFile>
+    </ImageXex>
+    <Deploy>
+      <ExcludedFromBuild>true</ExcludedFromBuild>
+    </Deploy>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(CdExtractExample)' == 'true'">
+    <Link>
+      <AdditionalDependencies>$(ExtractLibrary);$(FfmpegBuildDir)\libavformat\libavformat.a;$(FfmpegBuildDir)\libavcodec\libavcodec.a;$(FfmpegBuildDir)\libswresample\libswresample.a;$(FfmpegBuildDir)\libavutil\libavutil.a;xmcore.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(CdLookupExample)' == 'true'">
+    <Link>
+      <AdditionalDependencies>$(LookupLibrary);$(BearSslLibrary);$(FfmpegBuildDir)\libavutil\libavutil.a;xnet.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(DvdNavExample)' == 'true' Or '$(DvdDecodeExample)' == 'true' Or '$(DvdSessionExample)' == 'true'">
+    <Link>
+      <AdditionalDependencies>$(NavLibrary);%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(DvdDecodeExample)' == 'true' Or '$(DvdSessionExample)' == 'true'">
+    <Link>
+      <AdditionalDependencies>$(DecodeLibrary);$(FfmpegBuildDir)\libavfilter\libavfilter.a;$(FfmpegBuildDir)\libavformat\libavformat.a;$(FfmpegBuildDir)\libavcodec\libavcodec.a;$(FfmpegBuildDir)\libswresample\libswresample.a;$(FfmpegBuildDir)\libavutil\libavutil.a;xmcore.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(DvdSessionExample)' == 'true'">
+    <Link>
+      <AdditionalDependencies>$(NativeLibrary);$(D3dLibrary);$(AudioLibrary);$(OsdLibrary);xaudio2.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(CdPlaybackExample)' == 'true'">
+    <Link>
+      <AdditionalDependencies>$(CddaLibrary);$(ExtractLibrary);$(LookupLibrary);$(OsdLibrary);$(FfmpegBuildDir)\libavformat\libavformat.a;$(FfmpegBuildDir)\libavcodec\libavcodec.a;$(FfmpegBuildDir)\libswresample\libswresample.a;$(FfmpegBuildDir)\libavutil\libavutil.a;$(BearSslLibrary);xnet.lib;xaudio2.lib;xmcore.lib;xbdm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="('$(CdPlaybackExample)' == 'true' Or '$(DvdSessionExample)' == 'true') And '$(Configuration)' == 'Release'">
+    <Link>
+      <AdditionalDependencies>xuirun.lib;xuirender.lib;d3dx9.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="('$(CdPlaybackExample)' == 'true' Or '$(DvdSessionExample)' == 'true') And '$(Configuration)' == 'Debug'">
+    <Link>
+      <AdditionalDependencies>xuirund.lib;xuirenderd.lib;d3dx9d.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)' == 'Release'">
+    <ClCompile>
+      <Optimization>Full</Optimization>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies Condition="'$(HeadlessExample)' != 'true'">d3d9.lib;xgraphics.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>xapilib.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)' == 'Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <PreprocessorDefinitions>_DEBUG;DVD360_LOGGING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies Condition="'$(HeadlessExample)' != 'true'">d3d9d.lib;xgraphicsd.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>xapilibd.lib;xbdm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(DriveArchiveOnly)' == 'true'">
+    <ClCompile Include="src\DvdNavInput.cpp" />
+    <ClCompile Include="src\Disc360Cdda.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <ClCompile Include="src\Disc360CddaNative.cpp" />
+    <ClCompile Include="src\DvdXAudioOutput.cpp" />
+    <ClCompile Include="src\XboxOpticalDrive.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <ClCompile Include="src\Disc360Drive.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <ClCompile Include="src\Disc360Xam.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <ClCompile Include="src\Disc360DvdInfo.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <ClCompile Include="src\XboxDvdStream.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup Condition="'$(DriveArchiveOnly)' != 'true'">
+    <ClCompile Include="examples\disc-info.cpp" Condition="'$(CdPlaybackExample)' != 'true' And '$(DvdSessionExample)' != 'true' And '$(HeadlessExample)' != 'true'">
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <ClCompile Include="examples\cd-playback-smoke.cpp" Condition="'$(CdPlaybackExample)' == 'true'">
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <ClCompile Include="examples\cd-extract-smoke.cpp" Condition="'$(CdExtractExample)' == 'true'" />
+    <ClCompile Include="examples\cd-lookup-smoke.cpp" Condition="'$(CdLookupExample)' == 'true'" />
+    <ClCompile Include="examples\dvd-nav-smoke.cpp" Condition="'$(DvdNavExample)' == 'true'" />
+    <ClCompile Include="examples\dvd-decode-smoke.cpp" Condition="'$(DvdDecodeExample)' == 'true'" />
+    <ClCompile Include="examples\dvd-session-smoke.cpp" Condition="'$(DvdSessionExample)' == 'true'" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

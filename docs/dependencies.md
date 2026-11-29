@@ -1,22 +1,21 @@
-# DVD library dependencies
+# SDK dependencies
 
 The libraries are Git submodules under `deps/`. `libdvdread` and `libdvdnav`
-use the Xbox port branches in this repository; the other submodules track
+use separate Xbox port repositories; the other submodules track
 upstream. The parent repository records a specific commit for each library, so
 builds remain reproducible until the submodules are explicitly advanced.
 
 | Path | Upstream | Pinned revision | License | Built |
 |---|---|---|---|---|
-| `deps/libdvdread` | this repository, `libdvdread-xbox` | `7.1.1-126-gf0e5736` | GPL-2.0-or-later | yes |
-| `deps/libdvdnav` | this repository, `libdvdnav-xbox` | `7.0.0-21-gabc995d` (reports 7.0.1) | GPL-2.0-or-later | yes |
+| `deps/libdvdread` | https://github.com/GOffrier-DEV/libdvdread | `3207d0a` | GPL-2.0-or-later | yes |
+| `deps/libdvdnav` | https://github.com/GOffrier-DEV/libdvdnav | `aae1469` | GPL-2.0-or-later | yes |
 | `deps/libdvdcss` | https://code.videolan.org/videolan/libdvdcss | `1.6.0-7-g811ce97` | GPL-2.0-or-later | yes |
 | `deps/ffmpeg` | https://github.com/FFmpeg/FFmpeg | `n9.1` (`74e4393`) | LGPL-2.1-or-later | yes |
+| `deps/bearssl` | https://www.bearssl.org/git/BearSSL | `8ef7680` | MIT | yes |
 
 Initialize after cloning with `git submodule update --init --recursive`.
 Advance intentionally with `git submodule update --remote`; review the changed
-gitlinks and library changelogs before committing. Because the two DVD
-navigation libraries point at this repository, those branch names must remain
-published for a fresh checkout to initialize.
+gitlinks and library changelogs before committing.
 
 ## Porting boundary
 

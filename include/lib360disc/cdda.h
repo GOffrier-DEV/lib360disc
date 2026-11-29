@@ -1,0 +1,41 @@
+#ifndef DISC360_CDDA_H
+#define DISC360_CDDA_H
+
+#include <lib360disc/drive.h>
+#include <lib360disc/pcm_output.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define DISC360_CDDA_SECTORS_PER_SECOND 75u
+
+typedef struct disc360_cdda disc360_cdda;
+
+typedef struct disc360_cdda_state {
+    uint32_t track; /* Physical TOC track number; data tracks are skipped. */
+    uint32_t position_sectors, duration_sectors;
+    uint32_t paused, ended;
+} disc360_cdda_state;
+
+/* XAudio2 playback on a worker thread. Open reads the TOC synchronously.
+ * first_track = 0 selects the first audio track. S_FALSE means no audio
+ * tracks in a readable TOC. Serialize host calls and optical playback. */
+disc360_result disc360_cdda_open(uint32_t first_track, disc360_cdda** out);
+/* Host mixer; 44.1 kHz, at most four outstanding PCM buffers. */
+disc360_result disc360_cdda_open_with_output(uint32_t first_track, const disc360_pcm_output* output,
+                                              disc360_cdda** out);
+void disc360_cdda_close(disc360_cdda* player);
+disc360_result disc360_cdda_get_toc(disc360_cdda* player, disc360_toc* toc);
+/* Returns the worker's HRESULT on failure. At disc end, ended is set;
+ * selecting or seeking to a track restarts playback unless paused. */
+disc360_result disc360_cdda_get_state(disc360_cdda* player, disc360_cdda_state* state);
+disc360_result disc360_cdda_pause(disc360_cdda* player, int paused);
+/* Queues a track-relative seek. track and sector must identify audio
+ * inside the TOC range. A later seek supersedes an unprocessed request. */
+disc360_result disc360_cdda_seek(disc360_cdda* player, uint32_t track, uint32_t sector);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

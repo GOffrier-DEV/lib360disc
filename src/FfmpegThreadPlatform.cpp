@@ -1,6 +1,7 @@
 #include <xtl.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <math.h>
 
 namespace
 {
@@ -19,6 +20,12 @@ namespace
 }
 
 extern "C" {
+// The XDK CRT exports double pow, while the RXDK FFmpeg build calls powf.
+float powf(float base, float exponent)
+{
+    return static_cast<float>(pow(static_cast<double>(base), static_cast<double>(exponent)));
+}
+
 void* dvd360_mutex_create()
 {
     CRITICAL_SECTION* mutex = static_cast<CRITICAL_SECTION*>(malloc(sizeof(CRITICAL_SECTION)));

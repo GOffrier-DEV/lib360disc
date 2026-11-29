@@ -1,29 +1,14 @@
 #pragma once
 
-#include <xtl.h>
+#include "DvdNavInput.h"
 
 struct AVIOContext;
-enum DvdMenuCommand { DvdMenuNone, DvdMenuUp, DvdMenuDown, DvdMenuLeft, DvdMenuRight,
-                      DvdMenuActivate, DvdMenuRoot, DvdMenuTitle, DvdMenuContinue,
-                      DvdMenuPreviousChapter, DvdMenuNextChapter,
-                      DvdMenuSeekBackward, DvdMenuSeekForward };
-struct DvdMenuState
-{
-    unsigned stillSeconds;
-    bool buttons;
-    RECT highlight;
-    unsigned subpictureId;
-};
 bool QueueFfmpegDiscMenu(AVIOContext* io, DvdMenuCommand command, int64_t videoPts = -1);
 DvdMenuState FfmpegDiscMenuState(AVIOContext* io, int64_t videoPts = -1);
-struct FfmpegReadStats
-{
-    unsigned calls, bytes;
-    LONGLONG ticks, worstTicks;
-};
 
-AVIOContext* CreateFfmpegDiscIo(FfmpegReadStats* stats, HRESULT& status);
-void LogDvdNavStartup(const char* message, bool reset = false);
+AVIOContext* CreateFfmpegDiscIo(FfmpegReadStats* stats, HRESULT& status,
+                               int32_t title, int32_t chapter);
+void FfmpegDiscLocation(AVIOContext* io, unsigned& title, unsigned& chapter);
 bool ResumeFfmpegDiscWait(AVIOContext* io, bool acknowledge);
 bool FfmpegDiscBoundaryPending(AVIOContext* io);
 bool FfmpegDiscUserJumpPending(AVIOContext* io);

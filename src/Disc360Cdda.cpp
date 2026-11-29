@@ -1,0 +1,288 @@
+#include <xtl.h>
+#include <lib360disc/cdda.h>
+#include <stdlib.h>
+
+struct disc360_cdda
+{
+    disc360_drive* drive;
+    disc360_pcm_output output;
+    disc360_toc toc;
+    disc360_cdda_state state;
+    CRITICAL_SECTION lock;
+    HANDLE stop, wake, thread;
+    HRESULT result;
+    unsigned target, sector;
+    bool seek, paused;
+};
+
+namespace
+{
+    const unsigned Batch = 12, Slots = 4, SamplesPerSector = DISC360_CDDA_SECTOR_BYTES / 4;
+
+    unsigned NextAudio(const disc360_toc& toc, unsigned index)
+    {
+        while (index < toc.count &&
+               (toc.tracks[index].is_data || toc.tracks[index].end_lba <= toc.tracks[index].start_lba))
+            ++index;
+        return index;
+    }
+
+    HRESULT Play(disc360_cdda& player)
+    {
+        const auto& output = player.output;
+        void* stream = NULL;
+        bool streamOpen = false;
+        HRESULT result = S_OK;
+        const unsigned bufferBytes = Batch * DISC360_CDDA_SECTOR_BYTES;
+        BYTE* storage = static_cast<BYTE*>(malloc(Slots * bufferBytes + 15));
+        if (!storage && SUCCEEDED(result)) result = E_OUTOFMEMORY;
+        BYTE* pcm = reinterpret_cast<BYTE*>((reinterpret_cast<uintptr_t>(storage) + 15) & ~uintptr_t(15));
+        unsigned track = 0, readLba = 0, startSector = 0, next = 0;
+        UINT64 sampleBase = 0, lastSamples = 0;
+        DWORD lastProgress = GetTickCount();
+        DWORD lastTrayCheck = lastProgress;
+        unsigned restarts = 0;
+        bool started = false, ended = false;
+        HANDLE wait[] = {player.stop, player.wake};
+
+        while (SUCCEEDED(result) && WaitForSingleObject(player.stop, 0) != WAIT_OBJECT_0)
+        {
+            const DWORD tick = GetTickCount();
+            if (tick - lastTrayCheck >= 250)
+            {
+                lastTrayCheck = tick;
+                disc360_tray_state tray;
+                if (disc360_drive_get_tray_state(&tray) == S_OK &&
+                    (tray == DISC360_TRAY_OPENING || tray == DISC360_TRAY_OPEN ||
+                     tray == DISC360_TRAY_CLOSING))
+                {
+                    result = HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED);
+                    break;
+                }
+            }
+            EnterCriticalSection(&player.lock);
+            const bool seek = player.seek;
+            const bool paused = player.paused;
+            if (seek)
+            {
+                track = player.target;
+                startSector = player.sector;
+                player.seek = false;
+            }
+            LeaveCriticalSection(&player.lock);
+            if (seek)
+            {
+                if (streamOpen) output.close(stream);
+                stream = NULL;
+                result = output.open(output.context, 44100, &stream);
+                streamOpen = result == S_OK;
+                if (!streamOpen) { if (SUCCEEDED(result)) result = E_FAIL; break; }
+                readLba = player.toc.tracks[track].start_lba + startSector;
+                sampleBase = lastSamples = next = restarts = 0;
+                started = ended = false;
+            }
+            if (!streamOpen) break; // Open always queues an initial seek.
+            const auto& range = player.toc.tracks[track];
+            uint64_t samples = 0;
+            uint32_t queued = 0;
+            output.get_state(stream, &samples, &queued);
+            const unsigned duration = range.end_lba - range.start_lba;
+            const UINT64 position = startSector + (samples - sampleBase) / SamplesPerSector;
+            EnterCriticalSection(&player.lock);
+            player.state = {range.number, position < duration ? unsigned(position) : duration,
+                            duration, paused, ended};
+            LeaveCriticalSection(&player.lock);
+            if (paused && started)
+            {
+                result = output.set_paused(stream, 1);
+                started = false;
+            }
+            if (FAILED(result)) break;
+            if (paused || ended)
+            {
+                WaitForMultipleObjects(ARRAYSIZE(wait), wait, FALSE, 500);
+                continue;
+            }
+            if (!started && queued)
+            {
+                result = output.set_paused(stream, 0);
+                if (FAILED(result)) break;
+                started = true;
+                lastProgress = GetTickCount();
+                restarts = 0;
+            }
+            const DWORD now = GetTickCount();
+            if (!queued || samples != lastSamples)
+            {
+                lastSamples = samples;
+                lastProgress = now;
+                restarts = 0;
+            }
+            else if (started && now - lastProgress >= (restarts ? 750u : 250u))
+            {
+                if (restarts == 3)
+                {
+                    result = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+                    break;
+                }
+                result = output.set_paused(stream, 1);
+                if (SUCCEEDED(result)) result = output.set_paused(stream, 0);
+                if (FAILED(result)) break;
+                ++restarts;
+                lastProgress = now;
+            }
+            if (readLba == range.end_lba && !queued)
+            {
+                const unsigned following = NextAudio(player.toc, track + 1);
+                ended = following == player.toc.count;
+                if (!ended)
+                {
+                    track = following;
+                    startSector = 0;
+                    sampleBase = samples;
+                    readLba = player.toc.tracks[track].start_lba;
+                }
+                continue;
+            }
+            if (readLba == range.end_lba || queued >= Slots)
+            {
+                WaitForMultipleObjects(ARRAYSIZE(wait), wait, FALSE, 5);
+                continue;
+            }
+            const unsigned remaining = range.end_lba - readLba;
+            const unsigned sectors = remaining < Batch ? remaining : Batch;
+            BYTE* buffer = pcm + next * bufferBytes;
+            uint32_t bytes = 0;
+            result = disc360_drive_read_cdda(player.drive, readLba, sectors, buffer, bufferBytes, &bytes);
+            if (result != S_OK) { if (SUCCEEDED(result)) result = E_FAIL; break; }
+            for (unsigned i = 0; i < bytes; i += 2)
+            {
+                const BYTE first = buffer[i];
+                buffer[i] = buffer[i + 1];
+                buffer[i + 1] = first;
+            }
+            result = output.submit(stream, reinterpret_cast<const int16_t*>(buffer), bytes / 4);
+            if (result != S_OK) { if (SUCCEEDED(result)) result = E_FAIL; break; }
+            readLba += sectors;
+            next = (next + 1) % Slots;
+        }
+        if (streamOpen) output.close(stream);
+        free(storage);
+        return result;
+    }
+
+    DWORD WINAPI Worker(void* context)
+    {
+        auto& player = *static_cast<disc360_cdda*>(context);
+        const HRESULT result = Play(player);
+        EnterCriticalSection(&player.lock);
+        player.result = result;
+        LeaveCriticalSection(&player.lock);
+        return 0;
+    }
+}
+
+disc360_result disc360_cdda_open_with_output(uint32_t first_track, const disc360_pcm_output* output,
+                                              disc360_cdda** out)
+{
+    if (!out) return E_INVALIDARG;
+    *out = NULL;
+    if (!output || !output->open || !output->submit || !output->get_state ||
+        !output->set_paused || !output->close) return E_INVALIDARG;
+    auto* player = static_cast<disc360_cdda*>(calloc(1, sizeof(disc360_cdda)));
+    if (!player) return E_OUTOFMEMORY;
+    InitializeCriticalSection(&player->lock);
+    player->output = *output;
+    HRESULT result = disc360_drive_open(&player->drive);
+    if (result == S_OK) result = disc360_drive_read_toc(player->drive, &player->toc);
+    if (result == S_OK)
+    {
+        unsigned index = NextAudio(player->toc, 0);
+        if (index == player->toc.count) result = S_FALSE;
+        else
+        {
+            while (first_track && index < player->toc.count && player->toc.tracks[index].number != first_track)
+                index = NextAudio(player->toc, index + 1);
+            if (index == player->toc.count) result = E_INVALIDARG;
+            else
+            {
+                const auto& range = player->toc.tracks[index];
+                player->state = {range.number, 0, range.end_lba - range.start_lba, 0, 0};
+                player->target = index;
+                player->seek = true;
+                player->stop = CreateEvent(NULL, TRUE, FALSE, NULL);
+                if (player->stop) player->wake = CreateEvent(NULL, FALSE, FALSE, NULL);
+                if (player->stop && player->wake)
+                    player->thread = CreateThread(NULL, 0, Worker, player, 0, NULL);
+                if (!player->thread) result = E_FAIL;
+            }
+        }
+    }
+    if (result == S_OK) *out = player;
+    else disc360_cdda_close(player);
+    return result;
+}
+
+void disc360_cdda_close(disc360_cdda* player)
+{
+    if (!player) return;
+    if (player->thread)
+    {
+        SetEvent(player->stop);
+        WaitForSingleObject(player->thread, INFINITE);
+        CloseHandle(player->thread);
+    }
+    if (player->stop) CloseHandle(player->stop);
+    if (player->wake) CloseHandle(player->wake);
+    disc360_drive_close(player->drive);
+    DeleteCriticalSection(&player->lock);
+    free(player);
+}
+
+disc360_result disc360_cdda_get_toc(disc360_cdda* player, disc360_toc* toc)
+{
+    if (!player || !toc) return E_INVALIDARG;
+    *toc = player->toc;
+    return S_OK;
+}
+
+disc360_result disc360_cdda_get_state(disc360_cdda* player, disc360_cdda_state* state)
+{
+    if (!player || !state) return E_INVALIDARG;
+    EnterCriticalSection(&player->lock);
+    *state = player->state;
+    const HRESULT result = player->result;
+    LeaveCriticalSection(&player->lock);
+    return result;
+}
+
+disc360_result disc360_cdda_pause(disc360_cdda* player, int paused)
+{
+    if (!player) return E_INVALIDARG;
+    EnterCriticalSection(&player->lock);
+    player->paused = paused != 0;
+    const HRESULT result = player->result;
+    LeaveCriticalSection(&player->lock);
+    SetEvent(player->wake);
+    return result;
+}
+
+disc360_result disc360_cdda_seek(disc360_cdda* player, uint32_t track, uint32_t sector)
+{
+    if (!player || !track) return E_INVALIDARG;
+    for (unsigned i = NextAudio(player->toc, 0); i < player->toc.count; i = NextAudio(player->toc, i + 1))
+    {
+        const auto& range = player->toc.tracks[i];
+        if (range.number != track) continue;
+        if (sector >= range.end_lba - range.start_lba) return E_INVALIDARG;
+        EnterCriticalSection(&player->lock);
+        player->target = i;
+        player->sector = sector;
+        player->seek = true;
+        const HRESULT result = player->result;
+        LeaveCriticalSection(&player->lock);
+        SetEvent(player->wake);
+        return result;
+    }
+    return E_INVALIDARG;
+}

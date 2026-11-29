@@ -129,7 +129,9 @@ HRESULT PlaybackOsd::OpenStock(IDirect3DDevice9* device, const D3DPRESENT_PARAME
     else
     {
         XuiSceneCreate(root, L"CdPadPlayback.xur", NULL, &m_cdScene);
+#ifndef DVD360_PLAYBACK_LIBRARY
         XuiSceneCreate(root, L"NoDisc.xur", NULL, &m_noDiscScene);
+#endif
         stage = SUCCEEDED(XuiSceneCreate(root, L"DvdTrackPopup.xur", NULL, &m_stockPopup))
             ? "Stock XUI: ready" : "Stock XUI: ready (track popup asset unavailable)";
         if (SUCCEEDED(XuiSceneCreate(root, L"DvdTrackPopup.xur", NULL, &m_cdEditionScene)))
@@ -175,8 +177,14 @@ void PlaybackOsd::CloseStock()
 }
 
 void PlaybackOsd::DrawStock(bool paused, double elapsed, double position, double duration,
+                            const char* audioLanguage, const char* subtitleLanguage, unsigned subtitle)
+{
+    DrawStock(paused, elapsed, position, duration, audioLanguage, subtitleLanguage, subtitle, NULL);
+}
+
+void PlaybackOsd::DrawStock(bool paused, double elapsed, double position, double duration,
                             const char* audioLanguage, const char* subtitleLanguage,
-                            unsigned subtitle)
+                            unsigned subtitle, const D3DXMATRIX* view)
 {
     if (!UsesStock()) return;
     const bool popup = m_stockPopup && m_trackPopupTime > 0 &&
@@ -226,6 +234,7 @@ void PlaybackOsd::DrawStock(bool paused, double elapsed, double position, double
         m_stockPlayState[m_stockPage] = int(paused);
     if (SUCCEEDED(XuiRenderBegin(m_stockDc, 0)))
     {
+        if (view) XuiRenderSetViewTransform(m_stockDc, view);
         XUIMessage msg;
         XUIMessageRender render;
         XuiMessageRender(&msg, &render, m_stockDc, 0xffffffff, XUI_BLEND_NORMAL);
@@ -288,7 +297,11 @@ DWORD PlaybackOsd::ReadPressedButtons()
 
 PlaybackOsd::Action PlaybackOsd::UpdateCd(bool pickingEdition)
 {
-    const DWORD pressed = ReadPressedButtons();
+    return UpdateCdButtons(ReadPressedButtons(), pickingEdition);
+}
+
+PlaybackOsd::Action PlaybackOsd::UpdateCdButtons(DWORD pressed, bool pickingEdition)
+{
     if (pickingEdition)
     {
         if (pressed & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_LEFT)) return PreviousChapter;
@@ -336,12 +349,18 @@ void PlaybackOsd::SetCdRipStatus(const char* status)
     if (m_cdScene && SUCCEEDED(XuiElementGetChildById(m_cdScene, L"txt_Rip", &label)))
     {
         wchar_t text[96];
-        swprintf_s(text, ARRAYSIZE(text), L"%hs", status);
+        if (!MultiByteToWideChar(CP_UTF8, 0, status, -1, text, ARRAYSIZE(text)))
+            swprintf_s(text, ARRAYSIZE(text), L"%hs", status);
         XuiControlSetText(label, text);
     }
 }
 
 void PlaybackOsd::DrawCd(bool paused, double elapsed)
+{
+    DrawCd(paused, elapsed, NULL);
+}
+
+void PlaybackOsd::DrawCd(bool paused, double elapsed, const D3DXMATRIX* view)
 {
     if (!m_cdScene) return;
     if (m_cdFocused != int(m_cdSelected))
@@ -368,6 +387,7 @@ void PlaybackOsd::DrawCd(bool paused, double elapsed)
     XuiTimersRun();
     if (SUCCEEDED(XuiRenderBegin(m_stockDc, 0)))
     {
+        if (view) XuiRenderSetViewTransform(m_stockDc, view);
         XUIMessage msg;
         XUIMessageRender render;
         XuiMessageRender(&msg, &render, m_stockDc, 0xffffffff, XUI_BLEND_NORMAL);
@@ -383,7 +403,12 @@ void PlaybackOsd::DrawCd(bool paused, double elapsed)
 
 PlaybackOsd::Action PlaybackOsd::Update(double elapsed, bool paused, bool discButtons, bool discStill)
 {
-    const DWORD pressed = ReadPressedButtons();
+    return UpdateButtons(ReadPressedButtons(), elapsed, paused, discButtons, discStill);
+}
+
+PlaybackOsd::Action PlaybackOsd::UpdateButtons(DWORD pressed, double elapsed, bool paused,
+                                               bool discButtons, bool discStill)
+{
     if (!paused)
         m_visible = m_visible > elapsed ? m_visible - elapsed : 0;
     if (!pressed)
@@ -451,9 +476,11 @@ PlaybackOsd::Action PlaybackOsd::Update(double elapsed, bool paused, bool discBu
             else if (!m_stockPage && m_selected == 7) action = DiscTitle;
             else if (m_selected == 8) { m_stockPage ^= 1; m_selected = 0; m_stockInfo = false; }
             else if (m_stockPage && m_selected == 1) action = SubtitleTrack;
+            else if (m_stockPage && m_selected == 2) action = NextAngle;
             else if (m_stockPage && m_selected == 3) action = NextAudioTrack;
             else if (m_stockPage && m_selected == 4) action = DisplayMode;
             else if (m_stockPage && m_selected == 5) action = ToggleZoom;
+            else if (m_stockPage && m_selected == 6) action = RepeatAB;
             else if (m_stockPage && m_selected == 7) m_stockInfo = !m_stockInfo;
         }
         HXUIOBJ focused;
@@ -525,6 +552,7 @@ void PlaybackOsd::StartPopup()
     }
 }
 
+#ifndef DVD360_PLAYBACK_LIBRARY
 void PlaybackOsd::ShowNoDisc()
 {
     strcpy_s(m_trackPopup, sizeof(m_trackPopup), "NO DISC");
@@ -543,6 +571,7 @@ void PlaybackOsd::DrawNoDisc()
     XuiSendMessage(scene, &msg);
     XuiRenderEnd(m_stockDc);
 }
+#endif
 
 void PlaybackOsd::DrawBitmap(IDirect3DDevice9* device, float x, float y, float sx, float sy,
                               unsigned width, unsigned height, const BYTE* pixels, int pitch,

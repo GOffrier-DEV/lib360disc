@@ -11,7 +11,7 @@ public:
     enum Action { None, TogglePause, DisplayMode, SubtitleTrack, ToggleZoom, NextAudioTrack,
                   Stop, PreviousChapter, NextChapter, SeekBackward, SeekForward,
                   DiscUp, DiscDown, DiscLeft, DiscRight, DiscActivate, DiscRoot, DiscTitle, DiscContinue,
-                  RipDisc, CancelRip };
+                  RipDisc, CancelRip, NextAngle, RepeatAB };
     enum { DisplayModeCount = 6 };
     enum { StockZoomMode = DisplayModeCount };
     PlaybackOsd();
@@ -22,14 +22,21 @@ public:
     bool UsesStock() const { return m_stockScenes[0] && m_stockScenes[1]; }
     void DrawStock(bool paused, double elapsed, double position, double duration,
                    const char* audioLanguage, const char* subtitleLanguage, unsigned subtitle);
+    void DrawStock(bool paused, double elapsed, double position, double duration,
+                   const char* audioLanguage, const char* subtitleLanguage, unsigned subtitle,
+                   const D3DXMATRIX* view);
     Action Update(double elapsed, bool paused, bool discButtons = false, bool discStill = false);
+    Action UpdateButtons(DWORD pressed, double elapsed, bool paused, bool discButtons, bool discStill);
     void DrawMenuFocus(IDirect3DDevice9* device, float x, float y, float width, float height);
     void ShowTrackPopup(bool subtitle, unsigned track, const char* language);
     void ShowDeinterlacePopup();
     void ShowNoDisc();
     void DrawNoDisc();
     Action UpdateCd(bool pickingEdition = false);
+    Action UpdateCdButtons(DWORD pressed, bool pickingEdition = false);
+    bool CdReady() const { return m_cdScene != NULL; }
     void DrawCd(bool paused, double elapsed);
+    void DrawCd(bool paused, double elapsed, const D3DXMATRIX* view);
     void ResetCdFocus();
     void SetCdRipStatus(const char* status);
     void SetCdEditionPopup(const char* text);

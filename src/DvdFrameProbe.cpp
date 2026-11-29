@@ -1,5 +1,4 @@
 #include <xtl.h>
-#include <d3dx9.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -9,7 +8,6 @@
 
 #include "FfmpegFileIo.h"
 #include "FfmpegAudio.h"
-#include "PlaybackOsd.h"
 #include <stdlib.h>
 
 extern "C" {
@@ -34,40 +32,6 @@ namespace
 #endif
         return E_FAIL;
     }
-    const char* kVs =
-        "struct V { float4 p : POSITION; float2 uv : TEXCOORD0; };"
-        "V main(V v) { return v; }";
-    const char* kPs =
-        "sampler2D ty : register(s0); sampler2D tu : register(s1);"
-        "sampler2D tv : register(s2);"
-        "float4 main(float2 uv : TEXCOORD0) : COLOR {"
-        "float y = 1.16438 * (tex2D(ty, uv).r - 16.0/255.0);"
-        "float u = tex2D(tu, uv).r - 128.0/255.0;"
-        "float v = tex2D(tv, uv).r - 128.0/255.0;"
-        "return float4(saturate(float3(y+1.59603*v,"
-        "y-0.39176*u-0.81297*v,y+2.01723*u)),1); }";
-
-    HRESULT UploadPlane(IDirect3DDevice9* device, const BYTE* data, unsigned stride,
-                        unsigned width, unsigned height, IDirect3DTexture9** texture)
-    {
-        if (!*texture)
-        {
-            HRESULT hr = device->CreateTexture(width, height, 1, 0, D3DFMT_LIN_L8,
-                                               D3DPOOL_DEFAULT, texture, NULL);
-            if (FAILED(hr))
-                return hr;
-        }
-        D3DLOCKED_RECT lock;
-        HRESULT hr = (*texture)->LockRect(0, &lock, NULL, 0);
-        if (FAILED(hr))
-            return hr;
-        bool ok = lock.Pitch >= (int)width;
-        for (unsigned y = 0; ok && y < height; ++y)
-            memcpy((BYTE*)lock.pBits + y * lock.Pitch, data + y * stride, width);
-        hr = (*texture)->UnlockRect(0);
-        return ok ? hr : E_FAIL;
-    }
-
 #ifdef DVD360_LOGGING
     bool DecodeCpuTime(ULONGLONG& ticks)
     {
@@ -102,10 +66,12 @@ struct DvdFrameProbe::QueuedFrame
 
 struct DvdFrameProbe::Decoder
 {
+    disc360_dvd_pcm_output audioOutput;
     CRITICAL_SECTION queueStats;
     unsigned queuedFrames;
     FfmpegReadStats ioStats;
     AVIOContext* io;
+    int32_t title, chapter;
     AVFormatContext* format;
     AVCodecContext* codec;
     AVFrame* decoded;
@@ -381,6 +347,7 @@ DvdFrameProbe::DvdFrameProbe()
 #else
       m_decodeMode("FFmpeg MPEG-2 (scalar)"),
 #endif
+      m_upload(NULL), m_releaseVideo(NULL), m_videoSink(NULL), m_videoContext(NULL),
       m_vs(NULL), m_ps(NULL), m_decl(NULL)
 {
     memset(m_planes, 0, sizeof(m_planes));
@@ -389,12 +356,7 @@ DvdFrameProbe::DvdFrameProbe()
 DvdFrameProbe::~DvdFrameProbe()
 {
     CloseDecoder();
-    for (unsigned set = 0; set < 3; ++set)
-        for (unsigned i = 0; i < 3; ++i)
-            if (m_planes[set][i]) m_planes[set][i]->Release();
-    if (m_decl) m_decl->Release();
-    if (m_ps) m_ps->Release();
-    if (m_vs) m_vs->Release();
+    if (m_releaseVideo) (this->*m_releaseVideo)();
 }
 
 void DvdFrameProbe::CloseDecoder()
@@ -471,7 +433,7 @@ DWORD WINAPI DvdFrameProbe::DecodeWorker(void* context)
                     AVStream& stream = *d.format->streams[index];
                     if (stream.codecpar->codec_type != AVMEDIA_TYPE_AUDIO ||
                         !avcodec_find_decoder(stream.codecpar->codec_id)) continue;
-                    FfmpegAudio* replacement = new FfmpegAudio();
+                    FfmpegAudio* replacement = new FfmpegAudio(d.audioOutput);
                     if (!replacement) continue;
                     if (FAILED(replacement->Open(stream)))
                     {
@@ -688,8 +650,8 @@ HRESULT DvdFrameProbe::Consume(IDirect3DDevice9* device, DWORD timeout, bool aud
         const double late = -m_untilNext;
         const bool firstDiscPicture = d.needsFirstDiscPicture;
         const bool drop = !firstDiscPicture && audioMaster && late >= frame.duration;
-        if (!drop)
-            hr = LoadPlanes(device, frame.width, frame.height, planes, frame.width);
+        if (!drop && m_upload)
+            hr = (this->*m_upload)(device, frame.width, frame.height, planes, frame.width);
         if (SUCCEEDED(hr))
         {
             if (!drop)
@@ -701,7 +663,19 @@ HRESULT DvdFrameProbe::Consume(IDirect3DDevice9* device, DWORD timeout, bool aud
                 }
                 d.presentedDvdPts = frame.dvdPts;
                 d.presentedSubtitleTime = frame.subtitleTime;
+                m_width = frame.width;
+                m_height = frame.height;
                 m_deinterlacingActive = frame.deinterlaced;
+                if (m_videoSink)
+                {
+                    const unsigned chromaStride = (frame.width + 1) / 2;
+                    const disc360_dvd_video_frame output = {
+                        {planes[0], planes[1], planes[2]}, {frame.width, chromaStride, chromaStride},
+                        frame.width, frame.height, DisplayAspect(), frame.duration, frame.dvdPts, m_discSegment,
+                        frame.deinterlaced
+                    };
+                    m_videoSink(m_videoContext, &output);
+                }
                 ++m_framesReady;
             }
             else
@@ -720,24 +694,18 @@ HRESULT DvdFrameProbe::Consume(IDirect3DDevice9* device, DWORD timeout, bool aud
     return hr;
 }
 
-HRESULT DvdFrameProbe::DecodeMpeg2(IDirect3DDevice9* device)
+HRESULT DvdFrameProbe::Open(int32_t title, int32_t chapter, disc360_dvd_video_sink video,
+                           void* context, const disc360_dvd_pcm_output* audio, IDirect3DDevice9* device)
 {
 #ifdef DVD360_LOGGING
     const DWORD startupStart = GetTickCount();
 #endif
-    for (unsigned set = 0; set < 3; ++set)
-        for (unsigned i = 0; i < 3; ++i)
-            if (m_planes[set][i])
-            {
-                m_planes[set][i]->Release();
-                m_planes[set][i] = NULL;
-            }
+    if (m_releaseVideo) (this->*m_releaseVideo)();
+    m_videoSink = video;
+    m_videoContext = context;
     m_width = m_height = m_textureSet = m_discSegment = 0;
     m_untilNext = 0;
     m_deinterlacingActive = false;
-#ifndef DVD360_LOGGING
-    av_log_set_level(AV_LOG_QUIET);
-#endif
     LARGE_INTEGER frequency;
     if (QueryPerformanceFrequency(&frequency))
         m_parseFrequency = frequency.QuadPart;
@@ -747,6 +715,9 @@ HRESULT DvdFrameProbe::DecodeMpeg2(IDirect3DDevice9* device)
         return E_OUTOFMEMORY;
     }
     InitializeCriticalSection(&m_decoder->queueStats);
+    if (audio) m_decoder->audioOutput = *audio;
+    m_decoder->title = title;
+    m_decoder->chapter = chapter;
     m_decoder->disableDeinterlace =
         GetFileAttributesA("game:\\bwdif-disable.txt") != static_cast<DWORD>(-1);
     m_decoder->stop = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -911,7 +882,7 @@ HRESULT DvdFrameProbe::NextFrame(QueuedFrame& frame)
         const bool openingDisc = !d.io;
 #endif
         if (!d.io)
-            d.io = CreateFfmpegDiscIo(&d.ioStats, inputStatus);
+            d.io = CreateFfmpegDiscIo(&d.ioStats, inputStatus, d.title, d.chapter);
 #ifdef DVD360_LOGGING
         const DWORD navMs = openingDisc ? GetTickCount() - navStart : 0;
 #endif
@@ -1069,9 +1040,9 @@ HRESULT DvdFrameProbe::NextFrame(QueuedFrame& frame)
         for (unsigned i = 0; i < d.format->nb_streams && d.subtitleCount < Decoder::SubtitleTracks; ++i)
             d.AddSubtitleStream(i);
         d.audioLanguage = d.ProbeTrackLanguage(false, d.audioStream);
-        if (d.audioStream >= 0 && audioCodec)
+        if (d.audioStream >= 0 && audioCodec && d.audioOutput.open)
         {
-            d.audio = new FfmpegAudio();
+            d.audio = new FfmpegAudio(d.audioOutput);
             if (d.audio && FAILED(d.audio->Open(*d.format->streams[d.audioStream])))
             {
                 delete d.audio;
@@ -1323,20 +1294,6 @@ bool DvdFrameProbe::DiscMenuInput(DvdMenuCommand command)
         QueueFfmpegDiscMenu(m_decoder->io, command, m_decoder->presentedDvdPts);
 }
 
-void DvdFrameProbe::DrawDiscHighlight(IDirect3DDevice9* device, PlaybackOsd& osd,
-                                       unsigned width, unsigned height, unsigned mode) const
-{
-    const RECT area = DiscMenuState().highlight;
-    if (!m_width || !m_height || area.right <= area.left || area.bottom <= area.top) return;
-    float x, y, u, v;
-    DisplayGeometry(width, height, mode, x, y, u, v);
-    const float sw = 720 * x / (1 - 2 * u), sh = 480 * y / (1 - 2 * v);
-    const float sx = sw / m_width, sy = sh / m_height;
-    osd.DrawMenuFocus(device, (720 - sw) / 2 + area.left * sx,
-                      (480 - sh) / 2 + area.top * sy,
-                      (area.right - area.left) * sx, (area.bottom - area.top) * sy);
-}
-
 unsigned DvdFrameProbe::AudioRecoveryTicks() const
 {
     return m_decoder && !m_decoder->discResuming && !m_decoder->audioSwitchPending && m_decoder->audio
@@ -1371,59 +1328,6 @@ bool DvdFrameProbe::EmbeddedAudioState(double& milliseconds, unsigned& buffers) 
     return true;
 }
 
-HRESULT DvdFrameProbe::LoadPlanes(IDirect3DDevice9* device, unsigned width, unsigned height,
-                                  const BYTE* const planes[3], unsigned stride)
-{
-    if (m_width && (width != m_width || height != m_height))
-        return E_INVALIDARG;
-    const unsigned next = m_decl ? (m_textureSet + 1) % 3 : 0;
-    LARGE_INTEGER start, waited, finish;
-    QueryPerformanceCounter(&start);
-    for (unsigned i = 0; i < 3; ++i)
-        if (m_planes[next][i])
-            m_planes[next][i]->BlockUntilNotBusy();
-    QueryPerformanceCounter(&waited);
-    m_gpuWaitTicks += waited.QuadPart - start.QuadPart;
-    for (unsigned i = 0; i < 3; ++i)
-    {
-        HRESULT hr = UploadPlane(device, planes[i], i ? (stride + 1) / 2 : stride,
-                                  i ? (width + 1) / 2 : width,
-                                  i ? (height + 1) / 2 : height, &m_planes[next][i]);
-        if (FAILED(hr))
-            return hr;
-    }
-    QueryPerformanceCounter(&finish);
-    m_uploadTicks += finish.QuadPart - waited.QuadPart;
-    m_textureSet = next;
-    m_width = width;
-    m_height = height;
-    if (m_decl)
-        return S_OK;
-    ID3DXBuffer* code = NULL;
-    HRESULT hr = D3DXCompileShader(kVs, (UINT)strlen(kVs), NULL, NULL, "main",
-                                   "vs_3_0", 0, &code, NULL, NULL);
-    if (FAILED(hr))
-        return hr;
-    hr = device->CreateVertexShader((const DWORD*)code->GetBufferPointer(), &m_vs);
-    code->Release();
-    if (FAILED(hr))
-        return hr;
-    hr = D3DXCompileShader(kPs, (UINT)strlen(kPs), NULL, NULL, "main",
-                           "ps_3_0", 0, &code, NULL, NULL);
-    if (FAILED(hr))
-        return hr;
-    hr = device->CreatePixelShader((const DWORD*)code->GetBufferPointer(), &m_ps);
-    code->Release();
-    if (FAILED(hr))
-        return hr;
-    const D3DVERTEXELEMENT9 elements[] = {
-        {0, 0, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
-        {0, 16, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
-        D3DDECL_END()
-    };
-    return device->CreateVertexDeclaration(elements, &m_decl);
-}
-
 void DvdFrameProbe::DisplayGeometry(unsigned width, unsigned height, unsigned displayMode,
                                     float& x, float& y, float& u, float& v) const
 {
@@ -1447,12 +1351,12 @@ void DvdFrameProbe::DisplayGeometry(unsigned width, unsigned height, unsigned di
         const float scale = x > y ? x : y;
         if (scale > 1) { x /= scale; y /= scale; }
     }
-    else if (displayMode == 5 || displayMode == PlaybackOsd::StockZoomMode)
+    else if (displayMode == 5 || displayMode == DISC360_DVD_STOCK_ZOOM)
     {
         // Enlarge a 4:3 letterboxed transfer uniformly to remove baked-in
         // 16:9 mattes; crop the sides too if the output is narrower.
         const float zoom = 4.0f / 3.0f;
-        if (displayMode == PlaybackOsd::StockZoomMode || sourceAspect < 1.4f)
+        if (displayMode == DISC360_DVD_STOCK_ZOOM || sourceAspect < 1.4f)
         {
             x *= zoom;
             y *= zoom;
@@ -1516,8 +1420,13 @@ const char* DvdFrameProbe::Decoder::ProbeTrackLanguage(bool subtitle, int index)
     return "Unknown language";
 }
 
-void DvdFrameProbe::DrawSubtitles(IDirect3DDevice9* device, PlaybackOsd& osd, unsigned width,
-                                 unsigned height, unsigned mode, unsigned track, double seconds)
+void DvdFrameProbe::DiscLocation(unsigned& title, unsigned& chapter) const
+{
+    FfmpegDiscLocation(m_decoder ? m_decoder->io : NULL, title, chapter);
+}
+
+void DvdFrameProbe::VisitSubtitles(unsigned track, double seconds,
+                                   disc360_dvd_bitmap_sink sink, void* context)
 {
     if (!m_decoder || m_decoder->discResuming || !m_width || !m_height) return;
     Decoder& d = *m_decoder;
@@ -1557,44 +1466,16 @@ void DvdFrameProbe::DrawSubtitles(IDirect3DDevice9* device, PlaybackOsd& osd, un
         (menu.stillSeconds || seconds < d.heldMenuCue.end))
         selected = &d.heldMenuCue;
     LeaveCriticalSection(&d.queueStats);
-    if (!selected || !osd.Ready()) return;
-    float x, y, u, v;
-    DisplayGeometry(width, height, mode, x, y, u, v);
-    const float sw = width * x / (1 - 2 * u), sh = height * y / (1 - 2 * v);
-    const float sx = sw / m_width, sy = sh / m_height;
+    if (!selected || !sink) return;
     for (unsigned i = 0; i < selected->bitmap.num_rects; ++i)
     {
         const AVSubtitleRect& rect = *selected->bitmap.rects[i];
-        if (rect.type == SUBTITLE_BITMAP && rect.data[0] && rect.data[1])
-            osd.DrawBitmap(device, ((width - sw) / 2 + rect.x * sx) * 720.0f / width,
-                           ((height - sh) / 2 + rect.y * sy) * 480.0f / height,
-                           sx * 720.0f / width, sy * 480.0f / height, rect.w, rect.h,
-                           rect.data[0], rect.linesize[0], rect.data[1], rect.nb_colors);
+        if (rect.type != SUBTITLE_BITMAP || !rect.data[0] || !rect.data[1]) continue;
+        const disc360_dvd_bitmap bitmap = {
+            m_width, m_height, rect.x, rect.y, rect.w, rect.h, rect.linesize[0],
+            rect.data[0], rect.data[1], rect.nb_colors
+        };
+        sink(context, &bitmap);
     }
 }
 
-HRESULT DvdFrameProbe::Draw(IDirect3DDevice9* device, unsigned width, unsigned height,
-                            unsigned displayMode) const
-{
-    float x, y, u, v;
-    DisplayGeometry(width, height, displayMode, x, y, u, v);
-    const float vertices[][6] = {
-        {-x,  y, 0, 1, u, v}, {x,  y, 0, 1, 1-u, v},
-        {-x, -y, 0, 1, u, 1-v}, {x, -y, 0, 1, 1-u, 1-v}
-    };
-    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-    device->SetRenderState(D3DRS_ZENABLE, FALSE);
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-    device->SetVertexDeclaration(m_decl);
-    device->SetVertexShader(m_vs);
-    device->SetPixelShader(m_ps);
-    for (unsigned i = 0; i < 3; ++i)
-    {
-        device->SetTexture(i, m_planes[m_textureSet][i]);
-        device->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-        device->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-        device->SetSamplerState(i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-        device->SetSamplerState(i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-    }
-    return device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, vertices, sizeof(vertices[0]));
-}

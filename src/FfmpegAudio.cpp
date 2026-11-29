@@ -6,8 +6,8 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
-FfmpegAudio::FfmpegAudio()
-    : m_engine(NULL), m_master(NULL), m_voice(NULL), m_codec(NULL),
+FfmpegAudio::FfmpegAudio(const disc360_dvd_pcm_output& output)
+    : m_output(output), m_stream(NULL), m_outputOpen(false), m_codec(NULL),
       m_frame(NULL), m_resample(NULL), m_started(0), m_finished(0),
       m_lastSamples(0), m_recoveryDebt(0), m_voiceStall(0), m_voiceRestartAttempts(0),
       m_allowPrimedStart(false), m_recoveryTicks(0), m_next(0)
@@ -16,9 +16,7 @@ FfmpegAudio::FfmpegAudio()
 
 FfmpegAudio::~FfmpegAudio()
 {
-    if (m_voice) m_voice->DestroyVoice();
-    if (m_master) m_master->DestroyVoice();
-    if (m_engine) m_engine->Release();
+    if (m_outputOpen) m_output.close(m_stream);
     swr_free(&m_resample);
     av_frame_free(&m_frame);
     avcodec_free_context(&m_codec);
@@ -40,26 +38,16 @@ HRESULT FfmpegAudio::Open(const AVStream& stream)
     if (avcodec_open2(m_codec, decoder, NULL) < 0)
         return E_FAIL;
 
-    HRESULT hr = XAudio2Create(&m_engine, 0, XboxThread5);
-    if (SUCCEEDED(hr))
-        hr = m_engine->CreateMasteringVoice(&m_master);
-    WAVEFORMATEX format = {};
-    format.wFormatTag = WAVE_FORMAT_PCM;
-    format.nChannels = Channels;
-    format.nSamplesPerSec = Rate;
-    format.wBitsPerSample = 16;
-    format.nBlockAlign = Channels * sizeof(SHORT);
-    format.nAvgBytesPerSec = Rate * format.nBlockAlign;
-    if (SUCCEEDED(hr))
-        hr = m_engine->CreateSourceVoice(&m_voice, &format);
-    return hr;
+    const HRESULT result = m_output.open(m_output.context, Rate, &m_stream);
+    m_outputOpen = result == S_OK;
+    return m_outputOpen ? S_OK : FAILED(result) ? result : E_FAIL;
 }
 
 HRESULT FfmpegAudio::Start()
 {
-    if (!m_voice)
+    if (!m_outputOpen)
         return E_FAIL;
-    const HRESULT hr = m_voice->Start(0);
+    const HRESULT hr = m_output.set_paused(m_stream, 0);
     if (SUCCEEDED(hr))
         InterlockedExchange(&m_started, 1);
     return hr;
@@ -72,20 +60,20 @@ void FfmpegAudio::Finish()
 
 HRESULT FfmpegAudio::SetPaused(bool paused)
 {
-    if (!m_voice)
+    if (!m_outputOpen)
         return E_FAIL;
     m_voiceStall = 0;
     m_voiceRestartAttempts = 0;
-    return paused ? m_voice->Stop(0) : Start();
+    return paused ? m_output.set_paused(m_stream, 1) : Start();
 }
 
 double FfmpegAudio::Advance(double fallback, bool videoBackpressure)
 {
-    if (!m_voice)
+    if (!m_outputOpen)
         return fallback;
-    XAUDIO2_VOICE_STATE state;
-    m_voice->GetState(&state);
-    const UINT64 samples = state.SamplesPlayed;
+    UINT64 samples;
+    unsigned queued;
+    GetPlaybackState(samples, queued);
     const UINT64 delta = samples >= m_lastSamples ? samples - m_lastSamples : 0;
     m_lastSamples = samples;
     if (delta)
@@ -93,7 +81,7 @@ double FfmpegAudio::Advance(double fallback, bool videoBackpressure)
         m_voiceStall = 0;
         m_voiceRestartAttempts = 0;
     }
-    else if (!state.BuffersQueued)
+    else if (!queued)
         m_voiceStall = 0;
     else if (m_voiceRestartAttempts < 3)
     {
@@ -106,11 +94,11 @@ double FfmpegAudio::Advance(double fallback, bool videoBackpressure)
             ++m_voiceRestartAttempts;
             m_voiceStall = 0;
             ++m_recoveryTicks;
-            m_voice->Stop(0);
+            m_output.set_paused(m_stream, 1);
             Start();
         }
     }
-    if (!state.BuffersQueued)
+    if (!queued)
     {
         if (!samples || (!delta && InterlockedCompareExchange(&m_finished, 0, 0)))
             return fallback;
@@ -131,39 +119,28 @@ double FfmpegAudio::Advance(double fallback, bool videoBackpressure)
 
 bool FfmpegAudio::IsPlaying() const
 {
-    if (!m_voice)
-        return false;
-    XAUDIO2_VOICE_STATE state;
-    m_voice->GetState(&state);
-    return state.BuffersQueued != 0;
+    return QueuedBuffers() != 0;
 }
 
 unsigned FfmpegAudio::QueuedBuffers() const
 {
-    if (!m_voice)
-        return 0;
-    XAUDIO2_VOICE_STATE state;
-    m_voice->GetState(&state);
-    return state.BuffersQueued;
+    UINT64 samples;
+    unsigned queued;
+    GetPlaybackState(samples, queued);
+    return queued;
 }
 
 void FfmpegAudio::GetPlaybackState(UINT64& samples, unsigned& buffers) const
 {
-    if (!m_voice)
-    {
-        samples = 0;
-        buffers = 0;
-        return;
-    }
-    XAUDIO2_VOICE_STATE state;
-    m_voice->GetState(&state);
-    samples = state.SamplesPlayed;
-    buffers = state.BuffersQueued;
+    uint32_t queued = 0;
+    samples = 0;
+    if (m_outputOpen) m_output.get_state(m_stream, &samples, &queued);
+    buffers = queued;
 }
 
 HRESULT FfmpegAudio::Convert(const AVFrame* input, HANDLE stop)
 {
-    if (!m_voice)
+    if (!m_outputOpen)
         return E_FAIL;
     if (!m_resample)
     {
@@ -187,9 +164,7 @@ HRESULT FfmpegAudio::Convert(const AVFrame* input, HANDLE stop)
         return E_FAIL;
     for (;;)
     {
-        XAUDIO2_VOICE_STATE state;
-        m_voice->GetState(&state);
-        if (state.BuffersQueued < Slots)
+        if (QueuedBuffers() < Slots)
             break;
         // A DVD segment can notify the renderer before the voice fills,
         // independent of how many video frames the segment contains.
@@ -207,13 +182,10 @@ HRESULT FfmpegAudio::Convert(const AVFrame* input, HANDLE stop)
     if (!output.nb_samples)
         return S_FALSE;
 
-    XAUDIO2_BUFFER buffer = {};
-    buffer.AudioBytes = output.nb_samples * Channels * sizeof(SHORT);
-    buffer.pAudioData = output.data[0];
-    const HRESULT hr = m_voice->SubmitSourceBuffer(&buffer);
-    if (SUCCEEDED(hr))
+    const HRESULT hr = m_output.submit(m_stream, m_pcm[m_next], output.nb_samples);
+    if (hr == S_OK)
         m_next = (m_next + 1) % Slots;
-    return hr;
+    return hr == S_OK || FAILED(hr) ? hr : E_FAIL;
 }
 
 HRESULT FfmpegAudio::Decode(const AVPacket* packet, HANDLE stop)
