@@ -682,8 +682,12 @@ namespace
         if (!ReleaseId(release)) return;
         char host[128], path[512];
         strcpy_s(host, sizeof(host), coverArtHost);
-        sprintf_s(path, sizeof(path), "/release/%s/front-%u", release, pixels);
-        const int capacity = 768 * 1024;
+        if (pixels)
+            sprintf_s(path, sizeof(path), "/release/%s/front-%u", release, pixels);
+        else
+            sprintf_s(path, sizeof(path), "/release/%s/front", release);
+        const unsigned maxImageBytes = pixels == 250 ? 768 * 1024 : 8 * 1024 * 1024;
+        const int capacity = maxImageBytes + 16 * 1024; // Allow room for HTTP headers.
         BYTE* buffer = static_cast<BYTE*>(malloc(capacity + 1));
         if (!buffer) return;
         char* response = reinterpret_cast<char*>(buffer);
@@ -708,9 +712,10 @@ namespace
                 const bool jpeg = length >= 3 && BYTE(body[0]) == 0xff && BYTE(body[1]) == 0xd8 &&
                                   BYTE(body[2]) == 0xff;
                 const bool png = length >= 8 && !memcmp(body, "\x89PNG\r\n\x1a\n", 8);
-                if (!jpeg && !png) break;
+                if (length > maxImageBytes || (!jpeg && !png)) break;
                 memmove(buffer, body, length);
-                cover = buffer;
+                BYTE* image = static_cast<BYTE*>(realloc(buffer, length));
+                cover = image ? image : buffer;
                 coverSize = length;
                 coverPng = png;
                 LogCdDiagnostic("Cover Art Archive front cover cached in RAM");
@@ -746,7 +751,6 @@ namespace
             path[end - slash] = '\0';
         }
         free(buffer);
-        LogCdDiagnostic("Cover Art Archive front cover unavailable");
     }
     void FetchPreview(CdCoverPreview& preview, HANDLE stop, const char (*ids)[37], unsigned count)
     {
@@ -977,8 +981,19 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
     }
     LogCdDiagnostic("MusicBrainz album and track metadata downloaded");
     if (!useSavedEdition) ReadRecordingCredits(metadata, stop);
-    if (fetchCover) DownloadCover(metadata.releaseId, stop, metadata.cover, metadata.coverSize,
-                                  metadata.coverPng, 500);
+    if (fetchCover)
+    {
+        // Keep the original for embedding when it fits the extraction limit.
+        const unsigned sizes[] = {0, 1200, 500, 250};
+        for (unsigned pixels : sizes)
+        {
+            if (metadata.cover || Cancelled(stop, stop)) break;
+            DownloadCover(metadata.releaseId, stop, metadata.cover, metadata.coverSize,
+                          metadata.coverPng, pixels);
+        }
+        if (!metadata.cover && !Cancelled(stop, stop))
+            LogCdDiagnostic("Cover Art Archive front cover unavailable");
+    }
     return Cancelled(stop, stop) ? DISC360_CD_LOOKUP_CANCELLED : DISC360_CD_LOOKUP_FOUND;
 }
 

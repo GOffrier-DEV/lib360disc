@@ -2,6 +2,11 @@
 
 ## Feature-selective SDK
 
+- Selected-release cover downloads now prefer the original image, up to
+  8 MiB, and fall back to 1200, 500, and 250 px thumbnails. The edition
+  picker still requests 250 px previews. Release CD examples linked and
+  the SDK was restaged; the new download path has not been tested on console.
+
 - The user confirmed CD audio works on hardware after the smoke app
   stopped polling media through a second drive handle during playback.
   FLAC extraction on this build is still being tested.
