@@ -14,8 +14,14 @@ git clone --recurse-submodules https://github.com/GOffrier-DEV/lib360disc.git
 ```
 
 Build with RXDK 360 and the Xbox 360 MSBuild integration. For playback and
-extraction, first build [FFmpeg for RXDK](docs/ffmpeg-rxdk.md). Then run from
-PowerShell:
+extraction, build [FFmpeg for RXDK](docs/ffmpeg-rxdk.md) from WSL:
+
+```sh
+bash tools/configure-ffmpeg-rxdk.sh --xbox-altivec
+make -C build/ffmpeg-rxdk-altivec -j8
+```
+
+Then run from PowerShell:
 
 ```powershell
 .\build.ps1 -DiscInfo
