@@ -65,6 +65,16 @@
   verified card focus, cancel, timeout, drive handoff, replay, eject,
   and game-disc filtering. Physical media detection and OSD input still
   need console verification.
+- The DVD notification now shows a spinning, text-free disc while the
+  background watcher identifies inserted media, then crossfades to the
+  DVD-Video logo for recognized DVD-Video discs. The logo is embedded as a
+  small white alpha-mask texture at build time. The reusable media-toast
+  renderer adds a soft focus glow and can accept a future CD logo. Prism
+  Release and Debug linked with this update; the animation has not yet been
+  captured on console.
+- When focus returns to the library from the DVD notification, the logo
+  immediately starts shrinking to half size in the top right. Reselecting
+  the disc expands the logo again; ejecting dismisses it.
 
 ## Feature-selective SDK
 

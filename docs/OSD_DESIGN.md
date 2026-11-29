@@ -107,9 +107,9 @@ These are **proposed design values**, not measurements:
                                                                                        [Playback information]
 ```
 
-- **A** opens the OSD while no authored DVD menu buttons are active.
-  **Back** also opens it, including from a disc menu. Initial focus is
-  Play/Pause. Up from the controls
+- **A** opens the OSD with focus on Play/Pause while no authored DVD menu
+  buttons are active. **Back** also opens it, including from a disc menu.
+  Up from the controls
   goes to the timeline when seekable; Down restores the last row focus.
   Left/Right on the timeline sends a 10-second seek; **A** toggles playback.
   On the control row, Left/Right moves across groups without wrapping and
@@ -129,9 +129,9 @@ These are **proposed design values**, not measurements:
   and shoulder input retain their playback shortcuts.
 - Start with 5 seconds of inactivity before auto-hide during active movie
   playback. Reset the timer on relevant button edges. Keep the OSD visible
-  while paused, in an authored still, or on a secondary panel. Restore the
-  last valid main-row focus when reopening; fall back to Play/Pause when
-  that control is unavailable or the disc has changed.
+  while paused, in an authored still, or on a secondary panel. When reopening
+  with **Back**, restore the last main-row focus if the control is available;
+  otherwise focus Play/Pause.
 
 ## Implementation and verification
 
