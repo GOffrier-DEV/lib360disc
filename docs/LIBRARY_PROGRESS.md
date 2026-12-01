@@ -424,3 +424,11 @@ disc identifiers, log configuration, the test sequence and the raw logs.
   highlighted release and draws it above the CD panel. Hosts can request
   and copy previews through `cd_lookup.h`. The Release smoke build passed;
   preview rendering on Xbox remains unverified.
+
+## BearSSL update (2026-11-30)
+
+- `deps/bearssl` moved from v0.6 (`8ef7680`) to upstream master `7bea48e`, the
+  source Prism already used, so hosts can link one `build\libbearssl360.a`.
+  It brings record length, elliptic-curve point and carry propagation fixes.
+- The archive is built with `BR_64=0`, `BR_USE_UNIX_TIME=1`,
+  `BR_USE_WIN32_TIME=0` and speed optimization.

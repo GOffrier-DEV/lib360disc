@@ -38,8 +38,12 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup Condition="'$(BearSslRoot)' != ''">
+    <!-- Dashboards link this library for their own TLS too: 32-bit arithmetic,
+         the C library clock for certificate dates, and optimized code. -->
     <ClCompile Include="$(BearSslRoot)\src\**\*.c">
       <AdditionalIncludeDirectories>$(BearSslRoot)\inc;$(BearSslRoot)\src</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>BR_64=0;BR_USE_UNIX_TIME=1;BR_USE_WIN32_TIME=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <Optimization>MaxSpeed</Optimization>
     </ClCompile>
   </ItemGroup>
   <ItemGroup Condition="'$(BearSslRoot)' == ''">

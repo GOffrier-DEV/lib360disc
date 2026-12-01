@@ -11,7 +11,7 @@ builds remain reproducible until the submodules are explicitly advanced.
 | `deps/libdvdnav` | https://github.com/GOffrier-DEV/libdvdnav | `aae1469` | GPL-2.0-or-later | yes |
 | `deps/libdvdcss` | https://code.videolan.org/videolan/libdvdcss | `1.6.0-7-g811ce97` | GPL-2.0-or-later | yes |
 | `deps/ffmpeg` | https://github.com/FFmpeg/FFmpeg | `n9.1` (`74e4393`) | LGPL-2.1-or-later | yes |
-| `deps/bearssl` | https://www.bearssl.org/git/BearSSL | `8ef7680` | MIT | yes |
+| `deps/bearssl` | https://www.bearssl.org/git/BearSSL | `7bea48e` (master, 2026-04-06) | MIT | yes |
 
 Initialize after cloning with `git submodule update --init --recursive`.
 Advance intentionally with `git submodule update --remote`; review the changed
