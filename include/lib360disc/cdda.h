@@ -39,6 +39,14 @@ disc360_result disc360_cdda_pause(disc360_cdda* player, int paused);
  * inside the TOC range. A later seek supersedes an unprocessed request. */
 disc360_result disc360_cdda_seek(disc360_cdda* player, uint32_t track, uint32_t sector);
 
+/* Linear gain, 0 to 1 (the default), applied to PCM as it is queued, so it
+ * is heard after the queued buffers (under a second). */
+disc360_result disc360_cdda_set_volume(disc360_cdda* player, float volume);
+/* What follows a track that plays out. With repeat the disc never ends. With
+ * shuffle every audio track plays once, in random order, before any repeats.
+ * Both are off by default. */
+disc360_result disc360_cdda_set_mode(disc360_cdda* player, int shuffle, int repeat);
+
 #ifdef __cplusplus
 }
 #endif

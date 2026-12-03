@@ -432,3 +432,12 @@ disc identifiers, log configuration, the test sequence and the raw logs.
   It brings record length, elliptic-curve point and carry propagation fixes.
 - The archive is built with `BR_64=0`, `BR_USE_UNIX_TIME=1`,
   `BR_USE_WIN32_TIME=0` and speed optimization.
+
+## CD playback volume and play order (2026-12-03)
+
+- `cdda.h` adds `disc360_cdda_set_volume` (linear gain on queued PCM) and
+  `disc360_cdda_set_mode` (shuffle, repeat). Prism's 9199 Now Playing screen
+  uses both, and extracts selected tracks to FLAC through `cd_extract.h`.
+- `build.ps1` Release, `build.ps1 -DiscInfo` Release and Prism's Release build
+  succeeded. Volume, play order and extraction from Prism are untested on a
+  console.

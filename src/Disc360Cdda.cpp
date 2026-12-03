@@ -1,6 +1,7 @@
 #include <xtl.h>
 #include "Disc360CddaInternal.h"
 #include <stdlib.h>
+#include <string.h>
 
 struct disc360_cdda
 {
@@ -13,6 +14,10 @@ struct disc360_cdda
     HRESULT result;
     unsigned target, sector;
     bool seek, paused;
+    unsigned gain;              // 0..256
+    bool shuffle, repeat;
+    bool played[DISC360_MAX_TRACKS];
+    unsigned random;
 };
 
 namespace
@@ -38,6 +43,35 @@ namespace
                 a.end_lba != b.end_lba || a.is_data != b.is_data) return false;
         }
         return true;
+    }
+
+    // The track after `current`; toc.count at the end of the disc. The caller
+    // holds the lock.
+    unsigned Following(disc360_cdda& player, unsigned current)
+    {
+        const disc360_toc& toc = player.toc;
+        if (!player.shuffle)
+        {
+            const unsigned next = NextAudio(toc, current + 1);
+            return next == toc.count && player.repeat ? NextAudio(toc, 0) : next;
+        }
+        player.played[current] = true;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            unsigned left[DISC360_MAX_TRACKS], count = 0;
+            for (unsigned i = NextAudio(toc, 0); i < toc.count; i = NextAudio(toc, i + 1))
+                if (!player.played[i]) left[count++] = i;
+            if (count)
+            {
+                player.random = player.random * 1664525u + 1013904223u;
+                return left[(player.random >> 16) % count];
+            }
+            if (!player.repeat) break;
+            memset(player.played, 0, sizeof(player.played));
+            player.played[current] = true;
+        }
+        // A one-track disc on repeat has nothing else to pick.
+        return player.repeat ? current : toc.count;
     }
 
     HRESULT Play(disc360_cdda& player)
@@ -146,7 +180,9 @@ namespace
             }
             if (readLba == range.end_lba && !queued)
             {
-                const unsigned following = NextAudio(player.toc, track + 1);
+                EnterCriticalSection(&player.lock);
+                const unsigned following = Following(player, track);
+                LeaveCriticalSection(&player.lock);
                 ended = following == player.toc.count;
                 if (!ended)
                 {
@@ -173,6 +209,15 @@ namespace
                 const BYTE first = buffer[i];
                 buffer[i] = buffer[i + 1];
                 buffer[i + 1] = first;
+            }
+            EnterCriticalSection(&player.lock);
+            const int gain = int(player.gain);
+            LeaveCriticalSection(&player.lock);
+            if (gain < 256)
+            {
+                int16_t* values = reinterpret_cast<int16_t*>(buffer);
+                for (unsigned i = 0; i < bytes / 2; ++i)
+                    values[i] = int16_t((values[i] * gain) >> 8);
             }
             result = output.submit(stream, reinterpret_cast<const int16_t*>(buffer), bytes / 4);
             if (result != S_OK) { if (SUCCEEDED(result)) result = E_FAIL; break; }
@@ -206,6 +251,8 @@ disc360_result OpenCdda(uint32_t first_track, const disc360_toc* expected,
     if (!player) return E_OUTOFMEMORY;
     InitializeCriticalSection(&player->lock);
     player->output = *output;
+    player->gain = 256;
+    player->random = GetTickCount();
     HRESULT result = disc360_drive_open(&player->drive);
     if (result == S_OK) result = disc360_drive_read_toc(player->drive, &player->toc);
     if (result == S_OK && expected)
@@ -312,4 +359,24 @@ disc360_result disc360_cdda_seek(disc360_cdda* player, uint32_t track, uint32_t 
         return result;
     }
     return E_INVALIDARG;
+}
+
+disc360_result disc360_cdda_set_volume(disc360_cdda* player, float volume)
+{
+    if (!player || !(volume >= 0.0f && volume <= 1.0f)) return E_INVALIDARG;
+    EnterCriticalSection(&player->lock);
+    player->gain = unsigned(volume * 256.0f + 0.5f);
+    LeaveCriticalSection(&player->lock);
+    return S_OK;
+}
+
+disc360_result disc360_cdda_set_mode(disc360_cdda* player, int shuffle, int repeat)
+{
+    if (!player) return E_INVALIDARG;
+    EnterCriticalSection(&player->lock);
+    if (player->shuffle != (shuffle != 0)) memset(player->played, 0, sizeof(player->played));
+    player->shuffle = shuffle != 0;
+    player->repeat = repeat != 0;
+    LeaveCriticalSection(&player->lock);
+    return S_OK;
 }
