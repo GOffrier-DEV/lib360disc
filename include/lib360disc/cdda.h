@@ -42,6 +42,12 @@ disc360_result disc360_cdda_seek(disc360_cdda* player, uint32_t track, uint32_t 
 /* Linear gain, 0 to 1 (the default), applied to PCM as it is queued, so it
  * is heard after the queued buffers (under a second). */
 disc360_result disc360_cdda_set_volume(disc360_cdda* player, float volume);
+/* Copies the stereo PCM, as read from the disc (before gain), that has been
+ * heard since *cursor, and moves *cursor past it; returns the frames copied.
+ * Only the newest max_frames are given. Start with *cursor = 0, per handle.
+ * For meters and visualizers. */
+uint32_t disc360_cdda_read_played(disc360_cdda* player, uint64_t* cursor, int16_t* stereo,
+                                  uint32_t max_frames);
 /* What follows a track that plays out. With repeat the disc never ends. With
  * shuffle every audio track plays once, in random order, before any repeats.
  * Both are off by default. */

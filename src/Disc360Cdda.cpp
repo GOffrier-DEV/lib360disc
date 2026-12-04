@@ -18,11 +18,16 @@ struct disc360_cdda
     bool shuffle, repeat;
     bool played[DISC360_MAX_TRACKS];
     unsigned random;
+    // PCM as read, before gain, by its frame number since open: queued up to
+    // written, heard up to heard. streamBase is the current stream's first.
+    int16_t* history;
+    uint64_t written, heard, streamBase;
 };
 
 namespace
 {
     const unsigned Batch = 12, Slots = 4, SamplesPerSector = DISC360_CDDA_SECTOR_BYTES / 4;
+    const unsigned History = 65536; // frames; more than the queued buffers hold
 
     unsigned NextAudio(const disc360_toc& toc, unsigned index)
     {
@@ -125,6 +130,10 @@ namespace
                 streamOpen = result == S_OK;
                 if (!streamOpen) { if (SUCCEEDED(result)) result = E_FAIL; break; }
                 readLba = player.toc.tracks[track].start_lba + startSector;
+                // What the old stream had queued is never heard.
+                EnterCriticalSection(&player.lock);
+                player.streamBase = player.heard = player.written;
+                LeaveCriticalSection(&player.lock);
                 sampleBase = lastSamples = next = restarts = 0;
                 started = ended = false;
             }
@@ -136,6 +145,8 @@ namespace
             const unsigned duration = range.end_lba - range.start_lba;
             const UINT64 position = startSector + (samples - sampleBase) / SamplesPerSector;
             EnterCriticalSection(&player.lock);
+            player.heard = player.streamBase + samples < player.written ? player.streamBase + samples
+                                                                       : player.written;
             player.state = {range.number, position < duration ? unsigned(position) : duration,
                             duration, paused, ended};
             LeaveCriticalSection(&player.lock);
@@ -212,6 +223,8 @@ namespace
             }
             EnterCriticalSection(&player.lock);
             const int gain = int(player.gain);
+            for (unsigned i = 0; i < bytes / 4; ++i)
+                memcpy(player.history + 2 * unsigned(player.written++ % History), buffer + 4 * i, 4);
             LeaveCriticalSection(&player.lock);
             if (gain < 256)
             {
@@ -253,7 +266,8 @@ disc360_result OpenCdda(uint32_t first_track, const disc360_toc* expected,
     player->output = *output;
     player->gain = 256;
     player->random = GetTickCount();
-    HRESULT result = disc360_drive_open(&player->drive);
+    player->history = static_cast<int16_t*>(malloc(History * 4));
+    HRESULT result = player->history ? disc360_drive_open(&player->drive) : E_OUTOFMEMORY;
     if (result == S_OK) result = disc360_drive_read_toc(player->drive, &player->toc);
     if (result == S_OK && expected)
     {
@@ -310,6 +324,7 @@ void disc360_cdda_close(disc360_cdda* player)
     if (player->wake) CloseHandle(player->wake);
     disc360_drive_close(player->drive);
     DeleteCriticalSection(&player->lock);
+    free(player->history);
     free(player);
 }
 
@@ -368,6 +383,25 @@ disc360_result disc360_cdda_set_volume(disc360_cdda* player, float volume)
     player->gain = unsigned(volume * 256.0f + 0.5f);
     LeaveCriticalSection(&player->lock);
     return S_OK;
+}
+
+uint32_t disc360_cdda_read_played(disc360_cdda* player, uint64_t* cursor, int16_t* stereo,
+                                  uint32_t max_frames)
+{
+    if (!player || !cursor || !stereo) return 0;
+    if (max_frames > History) max_frames = History;
+    EnterCriticalSection(&player->lock);
+    const uint64_t end = player->heard;
+    const uint64_t oldest = player->written > History ? player->written - History : 0;
+    uint64_t from = *cursor < end ? *cursor : end;
+    if (from < oldest) from = oldest < end ? oldest : end;
+    if (end - from > max_frames) from = end - max_frames;
+    const uint32_t frames = uint32_t(end - from);
+    for (uint32_t i = 0; i < frames; ++i)
+        memcpy(stereo + 2 * i, player->history + 2 * unsigned((from + i) % History), 4);
+    *cursor = end;
+    LeaveCriticalSection(&player->lock);
+    return frames;
 }
 
 disc360_result disc360_cdda_set_mode(disc360_cdda* player, int shuffle, int repeat)
