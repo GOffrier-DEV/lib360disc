@@ -69,22 +69,27 @@ namespace
     }
 
     const char accurateRipHost[] = "www.accuraterip.com";
+    const char tooLarge[] = "invalid HTTPS content length";
     const char musicBrainzHost[] = "musicbrainz.org";
     const char gnudbHost[] = "gnudb.gnudb.org";
     const char coverArtHost[] = "coverartarchive.org";
+    const char cueToolsHost[] = "db.cue.tools"; // db.cuetools.net under the name its certificate has
+
+    volatile LONG wrongClock; // The last server's certificate wasn't valid at the console's time.
 
     struct TlsSocket
     {
         SOCKET socket;
         HANDLE stop, cancel;
-        DWORD start;
+        DWORD start, opened;
         int& error;
         unsigned sent, received;
     };
 
     int TransferTls(TlsSocket& io, void* buffer, size_t length, bool writing)
     {
-        while (!Cancelled(io.stop, io.cancel) && GetTickCount() - io.start < 15000)
+        while (!Cancelled(io.stop, io.cancel) && GetTickCount() - io.start < 15000 &&
+               GetTickCount() - io.opened < 60000) // .. and a minute for all of it is too long as well.
         {
             char* bytes = static_cast<char*>(buffer);
             const int count = writing ? send(io.socket, bytes, int(length), 0)
@@ -92,6 +97,7 @@ namespace
             if (count > 0)
             {
                 (writing ? io.sent : io.received) += count;
+                io.start = GetTickCount();              // 15 seconds without anything are too long, not a slow server.
                 return count;
             }
             if (count == 0)
@@ -159,7 +165,11 @@ namespace
         for (size_t i = 0; i < sizeof(modulus); ++i)
         {
             unsigned value = 0;
-            sscanf_s(modulusHex + 2 * i, "%2x", &value);
+            for (unsigned j = 0; j < 2; ++j)
+            {
+                const char digit = modulusHex[2 * i + j];
+                value = value * 16 + digit - (digit >= 'a' ? 'a' - 10 : '0');
+            }
             modulus[i] = static_cast<unsigned char>(value);
         }
         br_x509_trust_anchor anchors[2] = {};
@@ -182,7 +192,7 @@ namespace
             encodedDn = "MGExCzAJBgNVBAYTAlVTMRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5jb20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEcy";
             encodedKey = "MIIBCgKCAQEAuzfNNNx7a8myaJCtSnX/RrohCgiN9RlUyfuI2/Ou8jqJkTx65qsGGmvPrC3oXgkkRLpimn7Wo6h+4FR1IAWsULecYxpsMNzaHxmx1x7e/dfgy5SDN67sH0NO3Xss0r0upS/kqbitOtSZpLYl6ZtrAGCSYP9PIUkY92eQq2EGnI/yuum06ZIya7XzV+hdG82MHauVBJVJ8zUtluNJbd134/tJS7SsVQepj5WztCO7TG1F8PapspUwtP1MVYwnSlcUfIKdzXOS0xZKBgyMUNGPHgm+F6HmIcr9g+UQvIOlCsRnKPZzFBQ9RnbDhxSJITRNrw9FDKZJobq7nMWxM4MphQIDAQAB";
         }
-        else if (!strcmp(host, coverArtHost) || !strcmp(host, gnudbHost))
+        else if (!strcmp(host, coverArtHost) || !strcmp(host, gnudbHost) || !strcmp(host, cueToolsHost))
         {
             // ISRG Root X1, above the cross-signed X2 in the Cover Art Archive chain.
             encodedDn = "ME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBTZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgx";
@@ -252,13 +262,14 @@ namespace
             {
                 failure = "incomplete HTTPS response";
                 int expected = 0;
+                bool untilClose = false; // Its scripts give no length; the caller looks for the end of the XML.
                 while (size < capacity)
                 {
                     const int count = br_sslio_read(&io, response + size, capacity - size);
                     if (count <= 0) break;
                     size += count;
                     response[size] = '\0';
-                    if (!expected)
+                    if (!expected && !untilClose)
                     {
                         const char* body = strstr(response, "\r\n\r\n");
                         if (!body) continue;
@@ -271,6 +282,11 @@ namespace
                             const char* header = strstr(response, "\r\n") + 2;
                             while (header < body && _strnicmp(header, "Content-Length:", 15))
                                 header = strstr(header, "\r\n") + 2;
+                            if (header >= body && !strcmp(host, cueToolsHost))
+                            {
+                                untilClose = true;
+                                continue;
+                            }
                             if (header >= body)
                             {
                                 failure = "missing HTTPS content length";
@@ -281,20 +297,32 @@ namespace
                             const int headerSize = int(body + 4 - response);
                             if (end == header + 15 || *end != '\r' || length > unsigned(capacity - headerSize))
                             {
-                                failure = "invalid HTTPS content length";
+                                failure = tooLarge;
                                 break;
                             }
                             expected = headerSize + int(length);
                         }
                     }
-                    if (size >= expected)
+                    if (!untilClose && size >= expected)
                     {
+                        wrongClock = 0;
                         free(tls);
                         return expected;
                     }
                 }
+                if (untilClose)
+                {
+                    wrongClock = 0;
+                    free(tls);
+                    return size;
+                }
             }
             if (!socket.error) socket.error = br_ssl_engine_last_error(&tls->client.eng);
+            if (br_ssl_engine_last_error(&tls->client.eng) == BR_ERR_X509_EXPIRED)
+            {
+                failure = "certificate not valid at the console's time";
+                wrongClock = 1;
+            }
             if (socket.error == WSAETIMEDOUT && socket.sent && !socket.received)
                 failure = "no TLS reply after ClientHello";
         }
@@ -323,9 +351,9 @@ namespace
         while (addressStatus == XNET_GET_XNADDR_PENDING && GetTickCount() - start < 6000 &&
                WaitForSingleObject(stop, 100) == WAIT_TIMEOUT)
             addressStatus = XNetGetTitleXnAddr(&titleAddress);
-        if (addressStatus == XNET_GET_XNADDR_PENDING || Cancelled(stop, cancel))
+        if (addressStatus == XNET_GET_XNADDR_PENDING || (!titleAddress.ina.s_addr && !(addressStatus & XNET_GET_XNADDR_PPPOE)) || Cancelled(stop, cancel))
         {
-            failure = "network address not ready";
+            failure = "no network address";
             WSACleanup();
             XNetCleanup();
             return 0;
@@ -371,7 +399,7 @@ namespace
                 }
                 if (socketFd != INVALID_SOCKET && !Cancelled(stop, cancel))
                 {
-                    TlsSocket io = {socketFd, stop, cancel, GetTickCount(), socketError, 0, 0};
+                    TlsSocket io = {socketFd, stop, cancel, GetTickCount(), GetTickCount(), socketError, 0, 0};
                     size = ReadDatabaseHttps(io, host, request, response, capacity, failure);
                     if (!size && !Cancelled(stop, cancel))
                     {
@@ -399,6 +427,99 @@ namespace
 }
 namespace
 {
+    void FetchPreview(CdCoverPreview& preview, HANDLE stop, const char (*ids)[37], unsigned count);
+
+    // Waiting between requests, during which the covers asked for are fetched
+    struct LookupPause
+    {
+        HANDLE stop;
+        CdCoverPreview* preview;
+        const char (*ids)[37];
+        const unsigned* count;
+
+        bool Wait(DWORD milliseconds) // False: cancelled
+        {
+            const DWORD start = GetTickCount();
+            for (;;)
+            {
+                const DWORD gone = GetTickCount() - start;
+                HANDLE events[] = {stop, preview ? preview->request : NULL};
+                const DWORD event = WaitForMultipleObjects(preview ? 2 : 1, events, FALSE,
+                                                           gone < milliseconds ? milliseconds - gone : 0);
+                if (event != WAIT_OBJECT_0 + 1) return event == WAIT_TIMEOUT;
+                FetchPreview(*preview, stop, ids, *count);
+            }
+        }
+    };
+
+    // What the databases have said, for DISC360_LOOKUP_KEEP. Only the one lookup that can be open touches these.
+    struct Answer { Answer* next; int size; char* request; char* response; };
+    Answer* answers;
+    DWORD lastRequest;
+    bool requested;
+
+    void KeepAnswer(const char* request, const char* response, int size)
+    {
+        const size_t length = strlen(request) + 1;
+        Answer* answer = static_cast<Answer*>(malloc(sizeof(Answer) + length + size + 1));
+        if (!answer) return;
+        answer->request = reinterpret_cast<char*>(answer + 1);
+        answer->response = answer->request + length;
+        answer->size = size;
+        memcpy(answer->request, request, length);
+        memcpy(answer->response, response, size + 1);
+        answer->next = answers;
+        answers = answer;
+    }
+
+    int KeptAnswer(const char* request, char* response, int capacity)
+    {
+        for (const Answer* answer = answers; answer; answer = answer->next)
+            if (answer->size <= capacity && !strcmp(answer->request, request))
+            {
+                memcpy(response, answer->response, answer->size + 1);
+                return answer->size;
+            }
+        return 0;
+    }
+
+    // One request a second at most. A busy server (503) is asked again after growing pauses: five times in
+    // 16 seconds, or three times in 3 when there is something else to go by. The pauses go to the covers.
+    int AskMusicBrainz(const char* request, char* response, int capacity, HANDLE stop, bool keep, bool patient,
+                       LookupPause& idle, const char*& failure, int& error)
+    {
+        if (const int size = KeptAnswer(request, response, capacity)) return size;
+        DWORD pause = 1100;
+        for (unsigned attempt = 0;; ++attempt)
+        {
+            const DWORD since = GetTickCount() - lastRequest;
+            if (requested && since < 1100 && !idle.Wait(1100 - since)) break;
+            error = 0;
+            const int size = GetDatabase(musicBrainzHost, request, response, capacity, stop, stop, failure, error);
+            lastRequest = GetTickCount();
+            requested = true;
+            response[size] = '\0';
+            const char* code = strchr(response, ' ');
+            const int status = code ? atoi(code + 1) : 0;
+            if ((status != 503 && status != 429) || attempt == (patient ? 4u : 2u))
+            {
+                if (keep && (status == 200 || status == 404)) KeepAnswer(request, response, size);
+                return size;
+            }
+            DWORD wait = pause;
+            for (const char* line = response; (line = strstr(line, "\r\n")) != NULL;)
+            {
+                line += 2;
+                if (!_strnicmp(line, "Retry-After:", 12)) wait = max(wait, DWORD(min(atoi(line + 12), 10)) * 1000);
+            }
+            if (!idle.Wait(wait)) break;
+            pause *= 2;
+        }
+        failure = "cancelled";
+        response[0] = '\0';
+        return 0;
+    }
+
     void AppendTag(std::string& list, const char* value)
     {
         if (!*value) return;
@@ -406,14 +527,56 @@ namespace
         list += value;
     }
 
+    // Room for a server's answer. The largest blocks of a lookup: without memory there is no answer, not the end of the program.
+    struct AnswerBuffer
+    {
+        explicit AnswerBuffer(int capacity) : size(capacity), text(static_cast<char*>(malloc(capacity + 1))) {}
+        ~AnswerBuffer() { free(text); }
+        char* data() const { return text; }
+
+        const int size;
+
+    private:
+        AnswerBuffer(const AnswerBuffer&);
+        char* const text;
+    };
+
+    // Reads in place: strings are decoded where they are, so the text has to stay as long as this.
     struct MetadataJson
     {
-        struct Token { std::string text; unsigned end; char kind; };
-        std::vector<Token> tokens;
+        struct Token { const char* text; unsigned end; char kind; }; // The text of a number ends at what follows it.
+        struct TokenList
+        {
+            TokenList() : items(NULL), count(0), room(0) {}
+            ~TokenList() { free(items); }
+            Token& operator[](size_t i) { return items[i]; }
+            const Token& operator[](size_t i) const { return items[i]; }
+            size_t size() const { return count; }
+            bool empty() const { return !count; }
+            void clear() { count = 0; }
+            bool Add(const Token& token)
+            {
+                if (count == room)
+                {
+                    const size_t more = room ? room * 2 : 1024;
+                    Token* moved = static_cast<Token*>(realloc(items, more * sizeof(Token)));
+                    if (!moved) return false;
+                    items = moved;
+                    room = more;
+                }
+                items[count++] = token;
+                return true;
+            }
 
-        static void Space(const char*& p) { p += strspn(p, " \r\n\t"); }
+        private:
+            TokenList(const TokenList&);
+            Token* items;
+            size_t count, room;
+        } tokens;
 
-        static bool Hex(const char*& p, unsigned& value)
+        static void Space(char*& p) { p += strspn(p, " \r\n\t"); }
+
+        static bool Hex(char*& p, unsigned& value)
         {
             value = 0;
             for (unsigned i = 0; i < 4; ++i)
@@ -428,22 +591,23 @@ namespace
             return true;
         }
 
-        static bool String(const char*& p, std::string& text)
+        // The decoded text is never longer than what stood there.
+        static bool String(char*& p)
         {
-            ++p;
+            char* to = ++p;
             while (*p && *p != '"')
             {
                 if (*p != '\\')
                 {
-                    text += *p++;
+                    *to++ = *p++;
                     continue;
                 }
                 ++p;
                 if (!*p) return false;
                 const char escape = *p++;
-                if (escape == '"' || escape == '\\' || escape == '/') text += escape;
+                if (escape == '"' || escape == '\\' || escape == '/') *to++ = escape;
                 else if (escape == 'n' || escape == 'r' || escape == 't' || escape == 'b' || escape == 'f')
-                    text += ' ';
+                    *to++ = ' ';
                 else if (escape == 'u')
                 {
                     unsigned cp;
@@ -457,25 +621,26 @@ namespace
                         cp = 0x10000 + ((cp - 0xd800) << 10) + low - 0xdc00;
                     }
                     else if (cp >= 0xdc00 && cp <= 0xdfff) return false;
-                    if (cp >= 0x10000) text += char(0xf0 | (cp >> 18));
-                    if (cp >= 0x800) text += char((cp >= 0x10000 ? 0x80 : 0xe0) | ((cp >> 12) & 63));
-                    if (cp >= 0x80) text += char((cp >= 0x800 ? 0x80 : 0xc0) | ((cp >> 6) & 63));
-                    text += char(cp >= 0x80 ? 0x80 | (cp & 63) : cp);
+                    if (cp >= 0x10000) *to++ = char(0xf0 | (cp >> 18));
+                    if (cp >= 0x800) *to++ = char((cp >= 0x10000 ? 0x80 : 0xe0) | ((cp >> 12) & 63));
+                    if (cp >= 0x80) *to++ = char((cp >= 0x800 ? 0x80 : 0xc0) | ((cp >> 6) & 63));
+                    *to++ = char(cp >= 0x80 ? 0x80 | (cp & 63) : cp);
                 }
                 else return false;
             }
             if (*p != '"') return false;
             ++p;
+            *to = '\0';
             return true;
         }
 
-        bool Read(const char*& p, unsigned depth)
+        bool Read(char*& p, unsigned depth)
         {
             Space(p);
-            if (!*p || depth > 32 || tokens.size() >= 60000) return false;
+            if (!*p || depth > 32 || tokens.size() >= 400000) return false;
             const unsigned index = unsigned(tokens.size());
             const char kind = *p;
-            tokens.push_back(Token{std::string(), 0, kind});
+            if (!tokens.Add(Token{"", 0, kind})) return false;
             if (kind == '{' || kind == '[')
             {
                 ++p;
@@ -502,13 +667,14 @@ namespace
             }
             else if (kind == '"')
             {
-                if (!String(p, tokens[index].text)) return false;
+                tokens[index].text = p + 1;
+                if (!String(p)) return false;
             }
             else
             {
                 const size_t length = strcspn(p, ",]} \r\n\t");
                 if (!length) return false;
-                tokens[index].text.assign(p, length);
+                tokens[index].text = p;
                 p += length;
             }
             tokens[index].end = unsigned(tokens.size());
@@ -519,14 +685,14 @@ namespace
         {
             if (object >= tokens.size() || tokens[object].kind != '{') return unsigned(tokens.size());
             for (unsigned i = object + 1; i + 1 < tokens[object].end; i = tokens[i + 1].end)
-                if (tokens[i].text == key) return i + 1;
+                if (!strcmp(tokens[i].text, key)) return i + 1;
             return unsigned(tokens.size());
         }
 
         const char* Text(unsigned object, const char* key) const
         {
             const unsigned field = Field(object, key);
-            return field < tokens.size() && tokens[field].kind == '"' ? tokens[field].text.c_str() : "";
+            return field < tokens.size() && tokens[field].kind == '"' ? tokens[field].text : "";
         }
 
         std::string Artist(unsigned object) const
@@ -545,7 +711,7 @@ namespace
         unsigned Number(unsigned object, const char* key) const
         {
             const unsigned field = Field(object, key);
-            return field < tokens.size() ? unsigned(strtoul(tokens[field].text.c_str(), NULL, 10)) : 0;
+            return field < tokens.size() ? unsigned(strtoul(tokens[field].text, NULL, 10)) : 0;
         }
 
         bool Array(unsigned index) const
@@ -559,7 +725,7 @@ namespace
             if (Array(array))
                 for (unsigned i = array + 1; i < tokens[array].end; i = tokens[i].end)
                     AppendTag(list, field ? Text(i, field) :
-                              tokens[i].kind == '"' ? tokens[i].text.c_str() : "");
+                              tokens[i].kind == '"' ? tokens[i].text : "");
             return list;
         }
     };
@@ -570,6 +736,16 @@ namespace
         while (length && (BYTE(text[length]) & 0xc0) == 0x80) --length;
         memcpy(output, text, length);
         output[length] = '\0';
+    }
+
+    // Of a list ("; ") that is too long the last entries are left out: half an identifier is a wrong one.
+    void CopyList(char* output, size_t size, const std::string& list)
+    {
+        CopyTag(output, size, list.c_str());
+        size_t end = strlen(output);
+        if (!end || end == list.size() || !list.compare(end, 2, "; ")) return;
+        end = list.rfind("; ", end - 1);
+        if (end != std::string::npos) output[end] = '\0'; // One alone is cut
     }
 
     void ArtistTags(const MetadataJson& json, unsigned object, char* ids, char* names, char* sort)
@@ -586,8 +762,8 @@ namespace
                 sorted += *sortName ? sortName : json.Text(i, "name");
                 sorted += json.Text(i, "joinphrase");
             }
-        CopyTag(ids, 256, idList.c_str());
-        if (names) CopyTag(names, 256, nameList.c_str());
+        CopyList(ids, 256, idList);
+        if (names) CopyList(names, 256, nameList);
         CopyTag(sort, 256, sorted.c_str());
     }
 
@@ -641,9 +817,9 @@ namespace
                     for (unsigned i = isrcs + 1; i < json.tokens[isrcs].end; i = json.tokens[i].end)
                     {
                         const auto& value = json.tokens[i];
-                        if (value.kind != '"' || !ValidIsrc(value.text.c_str())) continue;
+                        if (value.kind != '"' || !ValidIsrc(value.text)) continue;
                         isrcKnown = true;
-                        if (!_stricmp(evidence.isrc, value.text.c_str())) return Agreement;
+                        if (!_stricmp(evidence.isrc, value.text)) return Agreement;
                     }
                 if (isrcKnown) return Conflict;
                 break;
@@ -681,23 +857,29 @@ namespace
         }
     };
 
-    void ReadRecordingCredits(CdMetadata& metadata, HANDLE stop)
+    void ReadRecordingCredits(CdMetadata& metadata, HANDLE stop, bool keep)
     {
-        if (!ReleaseId(metadata.releaseId) || WaitForSingleObject(stop, 1100) != WAIT_TIMEOUT) return;
+        LookupPause idle = {stop, NULL, NULL, NULL};
+        if (!ReleaseId(metadata.releaseId)) return;
         char request[512];
         sprintf_s(request, sizeof(request),
             "GET /ws/2/release/%s?fmt=json&inc=recordings+recording-level-rels+work-level-rels+artist-rels+work-rels HTTP/1.0\r\n"
-            "Host: musicbrainz.org\r\nUser-Agent: lib360disc/1.0 (https://github.com/GOffrier-DEV/360DVD)\r\n"
+            "Host: musicbrainz.org\r\nUser-Agent: " DISC360_USER_AGENT "\r\n"
             "Accept: application/json\r\nConnection: close\r\n\r\n", metadata.releaseId);
-        std::vector<char> response(1024 * 1024 + 1);
+        const AnswerBuffer response(4 * 1024 * 1024); // All discs of the release are in it.
+        metadata.incomplete = true;
+        if (!response.data()) return;
         const char* failure = NULL;
         int error = 0;
-        const int size = GetDatabase(musicBrainzHost, request, response.data(), int(response.size() - 1),
-                                     stop, stop, failure, error);
-        response[size] = '\0';
+        const int size = AskMusicBrainz(request, response.data(), response.size, stop, keep, false, idle,
+                                        failure, error);
+        response.data()[size] = '\0';
         const char* status = strchr(response.data(), ' ');
-        const char* body = strstr(response.data(), "\r\n\r\n");
+        char* body = strstr(response.data(), "\r\n\r\n");
+        if (status && atoi(status + 1) == 404) return;
+        metadata.incomplete = !failure || strcmp(failure, tooLarge); // That one stays so.
         if (!body || !status || atoi(status + 1) != 200) return;
+        metadata.incomplete = false; // Asking again would bring the same.
         body += 4;
         MetadataJson json;
         if (!json.Read(body, 0)) return;
@@ -717,18 +899,19 @@ namespace
                 if (!*track.recording_id || strcmp(track.recording_id, json.Text(recording, "id"))) continue;
                 RecordingCredits credits;
                 credits.Read(json, recording, true);
-                CopyTag(track.composers, sizeof(track.composers), credits.composer.c_str());
-                CopyTag(track.lyricists, sizeof(track.lyricists), credits.lyricist.c_str());
-                CopyTag(track.producers, sizeof(track.producers), credits.producer.c_str());
-                CopyTag(track.performers, sizeof(track.performers), credits.performer.c_str());
-                CopyTag(track.writers, sizeof(track.writers), credits.writer.c_str());
+                CopyList(track.composers, sizeof(track.composers), credits.composer);
+                CopyList(track.lyricists, sizeof(track.lyricists), credits.lyricist);
+                CopyList(track.producers, sizeof(track.producers), credits.producer);
+                CopyList(track.performers, sizeof(track.performers), credits.performer);
+                CopyList(track.writers, sizeof(track.writers), credits.writer);
             }
             return;
         }
     }
 
+    // missing: the server says that there is none, or has something that is no use. All else may work another time.
     void DownloadCover(const char* release, HANDLE stop, BYTE*& cover, unsigned& coverSize,
-                       bool& coverPng, unsigned pixels)
+                       bool& coverPng, unsigned pixels, bool* missing = NULL)
     {
         if (!ReleaseId(release)) return;
         char host[128], path[512];
@@ -746,7 +929,7 @@ namespace
         {
             char request[768];
             sprintf_s(request, sizeof(request),
-                      "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: 360DVD/1.6.1\r\n"
+                      "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: " DISC360_USER_AGENT "\r\n"
                       "Accept: image/jpeg, image/png\r\nConnection: close\r\n\r\n", path, host);
             const char* failure = "network startup failed";
             int error = 0;
@@ -754,16 +937,24 @@ namespace
             response[size] = '\0';
             const char* code = strchr(response, ' ');
             const char* body = strstr(response, "\r\n\r\n");
+            if (missing && !size && !strcmp(failure, tooLarge)) *missing = true;
             if (!code || !body) break;
             const int status = atoi(code + 1);
             if (status == 200)
             {
                 body += 4;
                 const unsigned length = unsigned(response + size - body);
+                const char* header = strstr(response, "\r\n") + 2;
+                while (header < body && _strnicmp(header, "Content-Length:", 15)) header = strstr(header, "\r\n") + 2;
+                if (header < body && length < unsigned(atoi(header + 15))) break;      // It broke off.
                 const bool jpeg = length >= 3 && BYTE(body[0]) == 0xff && BYTE(body[1]) == 0xd8 &&
                                   BYTE(body[2]) == 0xff;
                 const bool png = length >= 8 && !memcmp(body, "\x89PNG\r\n\x1a\n", 8);
-                if (length > maxImageBytes || (!jpeg && !png)) break;
+                if (length > maxImageBytes || (!jpeg && !png))
+                {
+                    if (missing) *missing = true;
+                    break;
+                }
                 memmove(buffer, body, length);
                 BYTE* image = static_cast<BYTE*>(realloc(buffer, length));
                 cover = image ? image : buffer;
@@ -772,6 +963,7 @@ namespace
                 LogCdDiagnostic("Cover Art Archive front cover cached in RAM");
                 return;
             }
+            if (missing && status == 404) *missing = true;
             if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
                 break;
             const char* location = strstr(response, "\r\n") + 2;
@@ -803,6 +995,229 @@ namespace
         }
         free(buffer);
     }
+    void FetchCover(CdMetadata& metadata, HANDLE stop)
+    {
+        // Keep the original for embedding when it fits the extraction limit.
+        const unsigned sizes[] = {0, 1200, 500, 250};
+        for (unsigned pixels : sizes)
+        {
+            if (metadata.cover || Cancelled(stop, stop)) break;
+            DownloadCover(metadata.releaseId, stop, metadata.cover, metadata.coverSize,
+                          metadata.coverPng, pixels);
+        }
+        if (!metadata.cover && !Cancelled(stop, stop))
+            LogCdDiagnostic("Cover Art Archive front cover unavailable");
+    }
+
+    // Releases from CUETools' database: <metadata id= album= artist= ..><track name=/>..<label/><release/></metadata>
+    struct CtdbXml
+    {
+        std::string text;
+
+        void Ask(const XboxOpticalDrive::CdAudioProbe& disc, HANDLE stop, bool keep)
+        {
+            std::string toc;
+            char number[16];
+            for (unsigned i = 0; i <= disc.audioTracks; ++i)
+            {
+                sprintf_s(number, sizeof(number), i ? ":%u" : "%u",
+                          i < disc.audioTracks ? disc.tracks[i].start : disc.tracks[i - 1].end);
+                toc += number;
+            }
+            const std::string request = std::string("GET /lookup2.php?version=3&ctdb=0&fuzzy=0&metadata=fast&toc=") + toc +
+                " HTTP/1.0\r\nHost: db.cue.tools\r\nUser-Agent: " DISC360_USER_AGENT "\r\nConnection: close\r\n\r\n";
+            const int capacity = 512 * 1024;
+            const AnswerBuffer response(capacity);
+            if (!response.data()) return;
+            const char* failure = NULL;
+            int error = 0, size = KeptAnswer(request.c_str(), response.data(), capacity);
+            const bool kept = size != 0;
+            if (!kept) size = GetDatabase(cueToolsHost, request.c_str(), response.data(), capacity, stop, stop, failure, error);
+            response.data()[size] = '\0';
+            const char* code = strchr(response.data(), ' ');
+            const char* body = strstr(response.data(), "\r\n\r\n");
+            const int status = code ? atoi(code + 1) : 0;
+            const bool complete = status == 404 || (status == 200 && body && strstr(body, "</ctdb>"));
+            if (complete && keep && !kept) KeepAnswer(request.c_str(), response.data(), size);
+            if (complete && status == 200)
+            {
+                void* room = malloc(size + 64);     // A string can't say that there is no memory for it.
+                free(room);
+                if (room) text = body + 4;
+            }
+            LogCdDiagnostic(complete ? "CUETools database answered" : "CUETools database unavailable");
+        }
+
+        // The next <metadata, zero at the end
+        unsigned Next(unsigned at) const
+        {
+            const size_t next = text.find("<metadata ", at + 1);
+            return next == std::string::npos ? 0 : unsigned(next);
+        }
+
+        size_t End(unsigned release) const { return min(text.find("</metadata>", release), text.size()); }
+
+        std::string Attribute(size_t element, const char* name) const
+        {
+            std::string value;
+            const size_t end = min(text.find('>', element), text.size());
+            const std::string key = std::string(" ") + name + "=";
+            size_t at = text.find(key, element);
+            if (at == std::string::npos || at + key.size() >= end) return value;
+            at += key.size();
+            const char quote = text[at];
+            if (quote != '"' && quote != '\'') return value;
+            for (++at; at < end && text[at] != quote; ++at)
+            {
+                static const struct { const char* name; char character; } entities[] = {
+                    {"&amp;", '&'}, {"&quot;", '"'}, {"&apos;", '\''}, {"&lt;", '<'}, {"&gt;", '>'}};
+                char character = text[at];
+                if (character == '&')
+                {
+                    for (const auto& entity : entities)
+                        if (!text.compare(at, strlen(entity.name), entity.name))
+                        {
+                            character = entity.character;
+                            at += strlen(entity.name) - 1;
+                            break;
+                        }
+                    if (!text.compare(at, 2, "&#"))
+                    {
+                        const bool hex = text[at + 2] == 'x';
+                        char* after;
+                        const unsigned code = strtoul(text.c_str() + at + (hex ? 3 : 2), &after, hex ? 16 : 10);
+                        if (*after == ';' && code >= 32 && code < 0x10000)
+                        {
+                            if (code >= 0x800) value += char(0xe0 | (code >> 12));
+                            if (code >= 0x80) value += char((code >= 0x800 ? 0x80 : 0xc0) | ((code >> 6) & 63));
+                            character = char(code >= 0x80 ? 0x80 | (code & 63) : code);
+                            at = after - text.c_str();
+                        }
+                    }
+                }
+                value += character;
+            }
+            return value;
+        }
+
+        // The element after another within a release, or npos
+        size_t Element(const char* name, unsigned release, size_t after) const
+        {
+            const size_t at = text.find(std::string("<") + name + " ", after + 1);
+            return at < End(release) ? at : std::string::npos;
+        }
+
+        std::string Of(const char* element, unsigned release, const char* name) const
+        {
+            const size_t at = Element(element, release, release);
+            return at == std::string::npos ? std::string() : Attribute(at, name);
+        }
+
+        // A disc it doesn't know: it sends similar ones, with their relevance from 0 to 99.
+        bool Similar(unsigned release) const { return !Attribute(release, "relevance").empty(); }
+
+        std::string Date(unsigned release) const
+        {
+            const std::string date = Of("release", release, "date");
+            return date.empty() ? Attribute(release, "year") : date;
+        }
+
+        unsigned Tracks(unsigned release) const
+        {
+            unsigned count = 0;
+            for (size_t at = release; (at = Element("track", release, at)) != std::string::npos;) ++count;
+            return count;
+        }
+
+        void Fill(unsigned release, CdMetadata& metadata) const
+        {
+            const auto copy = [](char* to, size_t size, const std::string& from) { CopyTag(to, size, from.c_str()); };
+            copy(metadata.releaseId, sizeof(metadata.releaseId), Attribute(release, "id"));
+            copy(metadata.album, sizeof(metadata.album), Attribute(release, "album"));
+            copy(metadata.artist, sizeof(metadata.artist), Attribute(release, "artist"));
+            copy(metadata.barcode, sizeof(metadata.barcode), Attribute(release, "barcode"));
+            copy(metadata.disc_subtitle, sizeof(metadata.disc_subtitle), Attribute(release, "discname"));
+            copy(metadata.date, sizeof(metadata.date), Date(release));
+            copy(metadata.country, sizeof(metadata.country), Of("release", release, "country"));
+            copy(metadata.label, sizeof(metadata.label), Of("label", release, "name"));
+            copy(metadata.catalog, sizeof(metadata.catalog), Of("label", release, "catno"));
+            copy(metadata.labels, sizeof(metadata.labels), metadata.label);
+            copy(metadata.catalogs, sizeof(metadata.catalogs), metadata.catalog);
+            CopyTag(metadata.metadataSource, sizeof(metadata.metadataSource), "CUETools DB");
+            metadata.discNumber = max(atoi(Attribute(release, "discnumber").c_str()), 1);
+            metadata.disc_total = max(atoi(Attribute(release, "disccount").c_str()), 0);
+            unsigned index = 0;
+            for (size_t at = release; index < DISC360_MAX_TRACKS &&
+                 (at = Element("track", release, at)) != std::string::npos; ++index)
+            {
+                auto& track = metadata.tracks[index];
+                copy(track.title, sizeof(track.title), Attribute(at, "name"));
+                copy(track.artist, sizeof(track.artist), Attribute(at, "artist"));
+                if (!*track.artist) copy(track.artist, sizeof(track.artist), metadata.artist);
+            }
+        }
+    };
+
+    struct Edition
+    {
+        unsigned release, medium; // In MusicBrainz' answer, zero without
+        unsigned at;              // In CUETools', zero without
+        bool similar;             // Of another disc: only if there is nothing else, and never without being chosen
+        EvidenceMatch match;
+        char id[37];
+    };
+
+    size_t FindEdition(const std::vector<Edition>& editions, const char* id)
+    {
+        size_t i = 0;
+        while (i < editions.size() && strcmp(editions[i].id, id)) ++i;
+        return i;
+    }
+
+    // Shows an edition, or more about one that is shown already. The host may be reading.
+    void ListEdition(CdEditionPicker& picker, char (*editionIds)[37], unsigned index, const Edition& edition,
+                     const CtdbXml& ctdb, const MetadataJson* json)
+    {
+        disc360_musicbrainz_edition_details details = {};
+        CopyTag(details.release_id, sizeof(details.release_id), edition.id);
+        const auto copy = [](char* to, size_t size, const std::string& from) { CopyTag(to, size, from.c_str()); };
+        if (json)
+        {
+            const unsigned release = edition.release;
+            const unsigned labels = json->Field(release, "label-info");
+            CopyTag(details.title, sizeof(details.title), json->Text(release, "title"));
+            copy(details.artist, sizeof(details.artist), json->Artist(release));
+            CopyTag(details.date, sizeof(details.date), json->Text(release, "date"));
+            CopyTag(details.country, sizeof(details.country), json->Text(release, "country"));
+            if (json->Array(labels) && labels + 1 < json->tokens[labels].end)
+            {
+                CopyTag(details.label, sizeof(details.label), json->Text(json->Field(labels + 1, "label"), "name"));
+                CopyTag(details.catalog, sizeof(details.catalog), json->Text(labels + 1, "catalog-number"));
+            }
+            CopyTag(details.barcode, sizeof(details.barcode), json->Text(release, "barcode"));
+            CopyTag(details.media, sizeof(details.media), json->Text(edition.medium, "format"));
+            CopyTag(details.disambiguation, sizeof(details.disambiguation), json->Text(release, "disambiguation"));
+        }
+        else
+        {
+            copy(details.title, sizeof(details.title), ctdb.Attribute(edition.at, "album"));
+            copy(details.artist, sizeof(details.artist), ctdb.Attribute(edition.at, "artist"));
+            copy(details.date, sizeof(details.date), ctdb.Date(edition.at));
+            copy(details.country, sizeof(details.country), ctdb.Of("release", edition.at, "country"));
+            copy(details.label, sizeof(details.label), ctdb.Of("label", edition.at, "name"));
+            copy(details.catalog, sizeof(details.catalog), ctdb.Of("label", edition.at, "catno"));
+            copy(details.barcode, sizeof(details.barcode), ctdb.Attribute(edition.at, "barcode"));
+            if (edition.similar) CopyTag(details.disambiguation, sizeof(details.disambiguation), "similar disc");
+        }
+        if (picker.lock) EnterCriticalSection(picker.lock);
+        if (editionIds) CopyTag(editionIds[index], 37, edition.id);
+        sprintf_s(picker.labels[index], sizeof(picker.labels[index]), "%.48s | %.8s %.10s | %.22s | %.16s",
+                  details.title, details.country, details.date, details.catalog, details.barcode);
+        if (picker.details) picker.details[index] = details;
+        picker.count = max(picker.count, index + 1);
+        if (picker.lock) LeaveCriticalSection(picker.lock);
+    }
+
     void FetchPreview(CdCoverPreview& preview, HANDLE stop, const char (*ids)[37], unsigned count)
     {
         EnterCriticalSection(&preview.lock);
@@ -828,9 +1243,28 @@ namespace
     }
 }
 
+HRESULT FetchCdCover(const char* releaseId, unsigned pixels, HANDLE cancel, BYTE*& data, unsigned& size)
+{
+    bool png, missing = false;
+    data = NULL;
+    size = 0;
+    DownloadCover(releaseId, cancel, data, size, png, pixels, &missing);
+    if (data) return S_OK;
+    return Cancelled(cancel, cancel) ? E_ABORT : missing ? S_FALSE : E_FAIL;
+}
+
+void ForgetMusicBrainz()
+{
+    while (Answer* answer = answers)
+    {
+        answers = answer->next;
+        free(answer);
+    }
+}
+
 disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe& disc, HANDLE stop,
                                            CdMetadata& metadata, CdEditionPicker& picker,
-                                           bool useSavedEdition, bool fetchCover, char* releaseId,
+                                           bool useSavedEdition, unsigned services, char* releaseId,
                                            char (*editionIds)[37], CdCoverPreview* preview,
                                            const disc360_cd_lookup_evidence* evidence)
 {
@@ -858,88 +1292,138 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
         else if (*p == '/') *p = '_';
         else if (*p == '=') *p = '-';
     }
+    const bool keep = (services & DISC360_LOOKUP_KEEP) != 0;
+    std::vector<Edition> editions; // In the order they are shown in: later ones are added at the end.
+    unsigned listed = 0;
+    LookupPause idle = {stop, preview, editionIds, &picker.count};
+
+    // CUETools' database answers at once and has MusicBrainz' releases: it fills the list while MusicBrainz,
+    // which is often busy, is asked for the rest, and stands in when that doesn't answer.
+    CtdbXml ctdb;
+    if ((services & DISC360_LOOKUP_CTDB) && !evidence) ctdb.Ask(disc, stop, keep);
+    const auto listCtdb = [&](bool similar)
+    {
+        for (unsigned at = ctdb.Next(0); at; at = ctdb.Next(at))
+        {
+            const std::string id = ctdb.Attribute(at, "id");
+            if (editions.size() == DISC360_CD_MAX_EDITIONS || !ReleaseId(id.c_str()) || ctdb.Similar(at) != similar ||
+                ctdb.Tracks(at) != disc.audioTracks || FindEdition(editions, id.c_str()) < editions.size()) continue;
+            if (similar && atoi(ctdb.Attribute(at, "relevance").c_str()) < 50) continue;
+            Edition edition = {0, 0, at, similar, Unspecified, {}};
+            CopyTag(edition.id, sizeof(edition.id), id.c_str());
+            editions.push_back(edition);
+            if (picker.ready && picker.decided) ListEdition(picker, editionIds, unsigned(editions.size()) - 1, edition, ctdb, NULL);
+        }
+    };
+    listCtdb(false);
+    // With fewer than five songs nearly any album is similar.
+    const bool similarHelp = disc.audioTracks >= 5;
+    // Before MusicBrainz' own: those may be more than the list has room for.
+    if ((services & DISC360_LOOKUP_SIMILAR) && similarHelp) listCtdb(true);
+    if (editions.size() > 1 && picker.ready && picker.decided)
+    {
+        listed = unsigned(editions.size());
+        SetEvent(picker.ready);
+    }
+
     char request[512];
     sprintf_s(request, sizeof(request),
               "GET /ws/2/discid/%s?fmt=json&inc=recordings+artist-credits+labels+isrcs+release-groups+genres HTTP/1.0\r\n"
-              "Host: musicbrainz.org\r\nUser-Agent: 360DVD/1.6.1 (https://github.com/GOffrier-DEV/360DVD)\r\n"
+              "Host: musicbrainz.org\r\nUser-Agent: " DISC360_USER_AGENT "\r\n"
               "Accept: application/json\r\nConnection: close\r\n\r\n", discId);
-    const int capacity = 512 * 1024;
-    std::vector<char> response(capacity + 1);
+    const int capacity = 2 * 1024 * 1024; // Popular discs have many editions, each with all its tracks.
+    const AnswerBuffer response(capacity);
     const char* failure = "network startup failed";
     int error = 0;
     char detail[192];
     sprintf_s(detail, sizeof(detail), "MusicBrainz: requesting disc ID %s", discId);
     LogCdDiagnostic(detail);
-    const int size = GetDatabase(musicBrainzHost, request, response.data(), capacity, stop, stop, failure, error);
-    response[size] = '\0';
+    if (!response.data()) return DISC360_CD_LOOKUP_UNAVAILABLE;
+    const int size = AskMusicBrainz(request, response.data(), capacity, stop, keep,
+        editions.empty() && !(services & DISC360_LOOKUP_SIMILAR), idle, failure, error);
+    response.data()[size] = '\0';
     const char* code = strchr(response.data(), ' ');
-    const char* body = strstr(response.data(), "\r\n\r\n");
+    char* body = strstr(response.data(), "\r\n\r\n");
     if (Cancelled(stop, stop))
     {
         sprintf_s(detail, sizeof(detail), "MusicBrainz: cancelled during disc request (%s)", failure);
         LogCdDiagnostic(detail);
         return DISC360_CD_LOOKUP_CANCELLED;
     }
-    if (code && atoi(code + 1) == 404) return DISC360_CD_LOOKUP_NOT_FOUND;
-    if (!code || atoi(code + 1) != 200 || !body)
-    {
-        char message[192];
-        if (code)
-            sprintf_s(message, sizeof(message), "MusicBrainz disc lookup: HTTP %d", atoi(code + 1));
-        else
-            sprintf_s(message, sizeof(message), "MusicBrainz disc lookup: %s (%d)", failure, error);
-        LogCdDiagnostic(message);
-        return DISC360_CD_LOOKUP_UNAVAILABLE;
-    }
-    body += 4;
     MetadataJson json;
-    if (!json.Read(body, 0)) return DISC360_CD_LOOKUP_UNAVAILABLE;
-    const unsigned releases = json.Field(0, "releases");
-    if (releases >= json.tokens.size() || json.tokens[releases].kind != '[')
-        return DISC360_CD_LOOKUP_NOT_FOUND;
+    const int status = code ? atoi(code + 1) : 0;
+    unsigned releases = 0;
+    if (status == 200 && body)
+    {
+        char* text = body + 4;
+        if (!json.Read(text, 0)) json.tokens.clear();
+        else releases = json.Field(0, "releases");
+    }
+    else if (status != 404)
+    {
+        if (code)
+            sprintf_s(detail, sizeof(detail), "MusicBrainz disc lookup: HTTP %d", status);
+        else
+            sprintf_s(detail, sizeof(detail), "MusicBrainz disc lookup: %s (%d)", failure, error);
+        LogCdDiagnostic(detail);
+    }
+    const bool answered = status == 404 || !json.tokens.empty();
     char selectedRelease[37] = {};
     char selectionPath[96];
     sprintf_s(selectionPath, sizeof(selectionPath), "game:\\release-%s.txt", discId);
-    FILE* selection = useSavedEdition ? fopen(selectionPath, "r") : NULL;
-    if (selection)
+    HANDLE selection = useSavedEdition ? CreateFile(selectionPath, GENERIC_READ, FILE_SHARE_READ, NULL,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+    if (selection != INVALID_HANDLE_VALUE)
     {
         char line[64] = {};
-        if (fgets(line, sizeof(line), selection))
+        DWORD bytes = 0;
+        if (ReadFile(selection, line, sizeof(line) - 1, &bytes, NULL) && bytes)
         {
             line[strcspn(line, " \t\r\n")] = '\0';
             if (ReleaseId(line)) strcpy_s(selectedRelease, sizeof(selectedRelease), line);
         }
-        fclose(selection);
+        CloseHandle(selection);
     }
-    struct Edition { unsigned release, medium; EvidenceMatch match; };
-    std::vector<Edition> editions;
     unsigned exactCount = 0;
-    for (unsigned release = releases + 1; release < json.tokens[releases].end; release = json.tokens[release].end)
-    {
-        const unsigned media = json.Field(release, "media");
-        if (media >= json.tokens.size() || json.tokens[media].kind != '[') continue;
-        for (unsigned i = media + 1; i < json.tokens[media].end; i = json.tokens[i].end)
+    if (json.Array(releases))
+        for (unsigned release = releases + 1; release < json.tokens[releases].end; release = json.tokens[release].end)
         {
-            const unsigned discs = json.Field(i, "discs");
-            const unsigned tracks = json.Field(i, "tracks");
-            if (!json.Array(discs) || !json.Array(tracks) ||
-                json.Number(i, "track-count") != disc.audioTracks) continue;
-            bool exact = false;
-            for (unsigned d = discs + 1; d < json.tokens[discs].end; d = json.tokens[d].end)
-                if (!strcmp(json.Text(d, "id"), discId)) exact = true;
-            if (!exact) continue;
-            char message[280];
-            const char* id = json.Text(release, "id");
-            sprintf_s(message, sizeof(message), "MusicBrainz edition %.36s: %.150s (%.16s, %.8s)",
-                      id, json.Text(release, "title"), json.Text(release, "date"), json.Text(release, "country"));
-            LogCdDiagnostic(message);
-            if (selectedRelease[0] && strcmp(selectedRelease, id)) continue;
-            ++exactCount;
-            const auto match = evidence ? MatchEvidence(json, release, tracks, *evidence) : Unspecified;
-            if (match != Conflict) editions.push_back(Edition{release, i, match});
+            const unsigned media = json.Field(release, "media");
+            if (media >= json.tokens.size() || json.tokens[media].kind != '[') continue;
+            for (unsigned i = media + 1; i < json.tokens[media].end; i = json.tokens[i].end)
+            {
+                const unsigned discs = json.Field(i, "discs");
+                const unsigned tracks = json.Field(i, "tracks");
+                if (!json.Array(discs) || !json.Array(tracks) ||
+                    json.Number(i, "track-count") != disc.audioTracks) continue;
+                bool exact = false;
+                for (unsigned d = discs + 1; d < json.tokens[discs].end; d = json.tokens[d].end)
+                    if (!strcmp(json.Text(d, "id"), discId)) exact = true;
+                if (!exact) continue;
+                char message[280];
+                const char* id = json.Text(release, "id");
+                sprintf_s(message, sizeof(message), "MusicBrainz edition %.36s: %.150s (%.16s, %.8s)",
+                          id, json.Text(release, "title"), json.Text(release, "date"), json.Text(release, "country"));
+                LogCdDiagnostic(message);
+                if (selectedRelease[0] && strcmp(selectedRelease, id)) continue;
+                ++exactCount;
+                const auto match = evidence ? MatchEvidence(json, release, tracks, *evidence) : Unspecified;
+                if (match == Conflict) continue;
+                size_t place = FindEdition(editions, id);
+                if (place == editions.size()) editions.push_back(Edition{});
+                Edition& edition = editions[place];
+                if (edition.release) continue;
+                edition.release = release;
+                edition.medium = i;
+                edition.match = match;
+                edition.similar = false;
+                CopyTag(edition.id, sizeof(edition.id), id);
+                if (picker.ready && picker.decided && place < DISC360_CD_MAX_EDITIONS)
+                    ListEdition(picker, editionIds, unsigned(place), edition, ctdb, &json);
+            }
         }
-    }
-    if (editions.empty()) return DISC360_CD_LOOKUP_NOT_FOUND;
+    if (editions.empty() && similarHelp) listCtdb(true);
+    if (editions.empty()) return answered ? DISC360_CD_LOOKUP_NOT_FOUND : DISC360_CD_LOOKUP_UNAVAILABLE;
     if (evidence && exactCount > 1 &&
         (editions.size() != 1 || editions[0].match != Agreement))
     {
@@ -947,23 +1431,10 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
         return DISC360_CD_LOOKUP_NOT_FOUND;
     }
     unsigned choice = 0;
-    if (editions.size() > 1)
+    if (editions.size() > 1 || editions[0].similar)
     {
         if (!picker.ready || !picker.decided) return DISC360_CD_LOOKUP_UNAVAILABLE;
-        picker.count = min(unsigned(editions.size()), unsigned(ARRAYSIZE(picker.labels)));
-        for (unsigned j = 0; j < picker.count; ++j)
-        {
-            const unsigned release = editions[j].release;
-            if (editionIds) CopyTag(editionIds[j], 37, json.Text(release, "id"));
-            const unsigned labels = json.Field(release, "label-info");
-            const char* catalog = labels < json.tokens.size() && labels + 1 < json.tokens[labels].end
-                ? json.Text(labels + 1, "catalog-number") : "";
-            const char* barcode = json.Text(release, "barcode");
-            sprintf_s(picker.labels[j], sizeof(picker.labels[j]), "%.48s | %.8s %.10s | %.22s | %.16s",
-                      json.Text(release, "title"), json.Text(release, "country"),
-                      json.Text(release, "date"), catalog, barcode);
-        }
-        SetEvent(picker.ready);
+        if (!listed) SetEvent(picker.ready);
         HANDLE events[] = {stop, picker.decided, preview ? preview->request : NULL};
         DWORD selected;
         do
@@ -976,6 +1447,14 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
         if (picker.selected < 0 || unsigned(picker.selected) >= picker.count)
             return DISC360_CD_LOOKUP_CANCELLED;
         choice = unsigned(picker.selected);
+    }
+    if (!editions[choice].release) // MusicBrainz has said nothing about it
+    {
+        ctdb.Fill(editions[choice].at, metadata);
+        metadata.incomplete = !answered && !editions[choice].similar; // Asking again could bring another album.
+        if (releaseId) CopyTag(releaseId, 37, metadata.releaseId);
+        if (services & DISC360_LOOKUP_COVER_ART) FetchCover(metadata, stop);
+        return Cancelled(stop, stop) ? DISC360_CD_LOOKUP_CANCELLED : DISC360_CD_LOOKUP_FOUND;
     }
     const unsigned chosen = editions[choice].release, medium = editions[choice].medium;
     if (!chosen || !*json.Text(chosen, "title")) return DISC360_CD_LOOKUP_UNAVAILABLE;
@@ -1005,7 +1484,7 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
     CopyTag(metadata.release_type, sizeof(metadata.release_type), types.c_str());
     std::string genres = json.List(json.Field(chosen, "genres"), "name");
     if (genres.empty()) genres = json.List(json.Field(group, "genres"), "name");
-    CopyTag(metadata.genre, sizeof(metadata.genre), genres.c_str());
+    CopyList(metadata.genre, sizeof(metadata.genre), genres);
     const unsigned allMedia = json.Field(chosen, "media");
     if (json.Array(allMedia))
         for (unsigned i = allMedia + 1; i < json.tokens[allMedia].end; i = json.tokens[i].end)
@@ -1022,8 +1501,8 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
             AppendTag(labelNames, json.Text(json.Field(i, "label"), "name"));
             AppendTag(catalogs, json.Text(i, "catalog-number"));
         }
-    CopyTag(metadata.labels, sizeof(metadata.labels), labelNames.c_str());
-    CopyTag(metadata.catalogs, sizeof(metadata.catalogs), catalogs.c_str());
+    CopyList(metadata.labels, sizeof(metadata.labels), labelNames);
+    CopyList(metadata.catalogs, sizeof(metadata.catalogs), catalogs);
     if (labels < json.tokens.size() && labels + 1 < json.tokens[labels].end &&
         json.tokens[labels + 1].end == json.tokens[labels].end)
     {
@@ -1048,33 +1527,23 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
             json.Array(json.Field(recording, "artist-credit")) ? recording : chosen;
         ArtistTags(json, credits, track.artist_ids, track.artists, track.artist_sort);
         const unsigned isrc = json.Field(recording, "isrcs");
-        CopyTag(track.isrcs, sizeof(track.isrcs), json.List(isrc).c_str());
+        CopyList(track.isrcs, sizeof(track.isrcs), json.List(isrc));
         if (isrc < json.tokens.size() && isrc + 2 == json.tokens[isrc].end &&
-            json.tokens[isrc + 1].kind == '"' && json.tokens[isrc + 1].text.size() == 12)
-            CopyTag(track.isrc, sizeof(track.isrc), json.tokens[isrc + 1].text.c_str());
+            json.tokens[isrc + 1].kind == '"' && strlen(json.tokens[isrc + 1].text) == 12)
+            CopyTag(track.isrc, sizeof(track.isrc), json.tokens[isrc + 1].text);
     }
     LogCdDiagnostic("MusicBrainz album and track metadata downloaded");
-    if (!useSavedEdition && !evidence) ReadRecordingCredits(metadata, stop);
-    if (fetchCover)
-    {
-        // Keep the original for embedding when it fits the extraction limit.
-        const unsigned sizes[] = {0, 1200, 500, 250};
-        for (unsigned pixels : sizes)
-        {
-            if (metadata.cover || Cancelled(stop, stop)) break;
-            DownloadCover(metadata.releaseId, stop, metadata.cover, metadata.coverSize,
-                          metadata.coverPng, pixels);
-        }
-        if (!metadata.cover && !Cancelled(stop, stop))
-            LogCdDiagnostic("Cover Art Archive front cover unavailable");
-    }
+    if (services & DISC360_LOOKUP_NO_PEOPLE) metadata.incomplete = true;
+    else if (!useSavedEdition && !evidence) ReadRecordingCredits(metadata, stop, (services & DISC360_LOOKUP_KEEP) != 0);
+    if (services & DISC360_LOOKUP_COVER_ART) FetchCover(metadata, stop);
     return Cancelled(stop, stop) ? DISC360_CD_LOOKUP_CANCELLED : DISC360_CD_LOOKUP_FOUND;
 }
 
+#ifndef DISC360_NO_LEGACY_LOOKUP
 void LookupCdMetadata(const XboxOpticalDrive::CdAudioProbe& disc, HANDLE stop, CdMetadata& metadata,
                       CdEditionPicker& picker)
 {
-    LookupMusicBrainz(disc, stop, metadata, picker, true, true, NULL, NULL);
+    LookupMusicBrainz(disc, stop, metadata, picker, true, DISC360_LOOKUP_COVER_ART, NULL, NULL);
 }
 
 namespace
@@ -1219,6 +1688,8 @@ disc360_cd_lookup_status LookupGnudb(const XboxOpticalDrive::CdAudioProbe& disc,
     return DISC360_CD_LOOKUP_FOUND;
 }
 
+#endif
+
 disc360_cd_lookup_status LookupAccurateRipResult(const XboxOpticalDrive::CdAudioProbe& disc,
                                                  HANDLE stop, AccurateRipLookup& lookup)
 {
@@ -1232,7 +1703,7 @@ disc360_cd_lookup_status LookupAccurateRipResult(const XboxOpticalDrive::CdAudio
     char request[256];
     sprintf_s(request, sizeof(request),
               "GET /accuraterip/%x/%x/%x/dBAR-%03u-%08x-%08x-%08x.bin HTTP/1.0\r\n"
-              "Host: www.accuraterip.com\r\nConnection: close\r\n\r\n",
+              "Host: www.accuraterip.com\r\nUser-Agent: " DISC360_USER_AGENT "\r\nConnection: close\r\n\r\n",
               id.first & 15, (id.first >> 4) & 15, (id.first >> 8) & 15,
               tracks, id.first, id.second, id.cddb);
     const int capacity = 256 * 1024;
@@ -1321,3 +1792,7 @@ void VerifyAccurateRipTrack(const disc360_accuraterip_id& id, unsigned tracks, u
     }
 }
 
+int CdClockIsWrong()
+{
+    return wrongClock;
+}

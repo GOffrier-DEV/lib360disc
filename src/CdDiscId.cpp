@@ -17,3 +17,13 @@ disc360_accuraterip_id IdentifyAccurateRip(const XboxOpticalDrive::CdAudioProbe&
     id.cddb = ((digits % 255) << 24) | (duration << 8) | disc.audioTracks;
     return id;
 }
+
+HANDLE StartCdThread(DWORD (WINAPI* function)(void*), void* context, unsigned processor, unsigned stack)
+{
+    // The size is given because the default is the host title's.
+    HANDLE thread = CreateThread(NULL, stack, function, context, CREATE_SUSPENDED, NULL);
+    if (!thread) return NULL;
+    if (processor) XSetThreadProcessor(thread, processor);
+    ResumeThread(thread);
+    return thread;
+}

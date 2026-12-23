@@ -15,6 +15,7 @@ struct disc360_cd_lookup
     CdEditionPicker picker;
     CdCoverPreview preview;
     char editionIds[DISC360_CD_MAX_EDITIONS][37];
+    disc360_musicbrainz_edition_details details[DISC360_CD_MAX_EDITIONS];
     bool editionChosen;
     disc360_accuraterip_id id;
     disc360_cd_lookup_status accurateripStatus, musicbrainzStatus, gnudbStatus;
@@ -44,6 +45,7 @@ namespace
         return handle && WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
     }
 
+#ifndef DISC360_NO_LEGACY_LOOKUP
     disc360_cd_lookup_status CorroborateGnudb(disc360_cd_lookup& job)
     {
         auto* tags = static_cast<CdMetadata*>(calloc(1, sizeof(CdMetadata)));
@@ -60,9 +62,11 @@ namespace
         free(tags);
         return status;
     }
+#endif
 
     DWORD WINAPI RunLookup(void* context)
     {
+        DISC360_THREAD("lookup");
         auto& job = *static_cast<disc360_cd_lookup*>(context);
         if (job.services & DISC360_LOOKUP_ACCURATERIP)
         {
@@ -75,8 +79,9 @@ namespace
             const auto& source = job.source;
             if (job.services & DISC360_LOOKUP_MUSICBRAINZ)
                 job.musicbrainzStatus = LookupMusicBrainz(job.probe, job.stop, job.source, job.picker,
-                    false, (job.services & DISC360_LOOKUP_COVER_ART) != 0, result.release_id, job.editionIds,
+                    false, job.services, result.release_id, job.editionIds,
                     job.preview.request ? &job.preview : NULL, job.identified ? &job.evidence : NULL);
+#ifndef DISC360_NO_LEGACY_LOOKUP
             if (job.services & DISC360_LOOKUP_GNUDB)
             {
                 if (job.identified && job.musicbrainzStatus == DISC360_CD_LOOKUP_FOUND)
@@ -85,6 +90,7 @@ namespace
                          job.musicbrainzStatus != DISC360_CD_LOOKUP_CANCELLED)
                     job.gnudbStatus = LookupGnudb(job.probe, job.stop, job.gnudbEmail, job.source);
             }
+#endif
             if (job.musicbrainzStatus == DISC360_CD_LOOKUP_FOUND ||
                 (!job.identified && job.gnudbStatus == DISC360_CD_LOOKUP_FOUND))
             {
@@ -105,6 +111,7 @@ namespace
                 memcpy(result.genre, source.genre, sizeof(result.genre));
                 memcpy(result.metadata_source, source.metadataSource, sizeof(result.metadata_source));
                 memcpy(result.cddb_id, source.cddbId, sizeof(result.cddb_id));
+                result.incomplete = source.incomplete;
                 memcpy(result.album_artist_ids, source.album_artist_ids, sizeof(result.album_artist_ids));
                 memcpy(result.album_artist_sort, source.album_artist_sort, sizeof(result.album_artist_sort));
                 memcpy(result.album_sort, source.album_sort, sizeof(result.album_sort));
@@ -143,10 +150,15 @@ static disc360_result OpenLookup(const disc360_toc* toc, uint32_t services, cons
 {
     if (!out) return E_INVALIDARG;
     *out = NULL;
+#ifdef DISC360_NO_LEGACY_LOOKUP
+    const unsigned supported = DISC360_LOOKUP_ACCURATERIP | DISC360_LOOKUP_MUSICBRAINZ;
+#else
     const unsigned supported = DISC360_LOOKUP_ACCURATERIP | DISC360_LOOKUP_MUSICBRAINZ | DISC360_LOOKUP_GNUDB;
+#endif
     if (!toc || !ValidToc(*toc) || !(services & supported) ||
-        (services & ~(supported | DISC360_LOOKUP_COVER_ART)) ||
-        ((services & DISC360_LOOKUP_COVER_ART) && !(services & DISC360_LOOKUP_MUSICBRAINZ)))
+        (services & ~(supported | DISC360_LOOKUP_COVER_ART | DISC360_LOOKUP_KEEP | DISC360_LOOKUP_CTDB | DISC360_LOOKUP_NO_PEOPLE | DISC360_LOOKUP_SIMILAR)) ||
+        ((services & (DISC360_LOOKUP_COVER_ART | DISC360_LOOKUP_CTDB)) && !(services & DISC360_LOOKUP_MUSICBRAINZ)) ||
+        ((services & DISC360_LOOKUP_SIMILAR) && !(services & DISC360_LOOKUP_CTDB)))
         return E_INVALIDARG;
     if (evidence && (!(services & DISC360_LOOKUP_MUSICBRAINZ) || evidence->isrc_track > toc->count ||
         !memchr(evidence->mcn, '\0', sizeof(evidence->mcn)) ||
@@ -190,12 +202,14 @@ static disc360_result OpenLookup(const disc360_toc* toc, uint32_t services, cons
     for (unsigned i = 0; i < toc->count; ++i)
         job->probe.tracks[i] = {toc->tracks[i].start_lba, toc->tracks[i].end_lba, toc->tracks[i].number};
     job->id = IdentifyAccurateRip(job->probe);
+    job->picker.details = job->details;
+    job->picker.lock = &job->preview.lock;
     job->stop = CreateEvent(NULL, TRUE, FALSE, NULL);
     job->accurateripReady = CreateEvent(NULL, TRUE, FALSE, NULL);
     job->picker.ready = CreateEvent(NULL, TRUE, FALSE, NULL);
     job->picker.decided = CreateEvent(NULL, TRUE, FALSE, NULL);
     if (job->stop && job->accurateripReady && job->picker.ready && job->picker.decided)
-        job->thread = CreateThread(NULL, 0, RunLookup, job, 0, NULL);
+        job->thread = StartCdThread(RunLookup, job);
     if (!job->thread)
     {
         disc360_cd_lookup_close(job);
@@ -254,11 +268,35 @@ void disc360_cd_lookup_close(disc360_cd_lookup* job)
     InterlockedExchange(&activeLookup, 0);
 }
 
+disc360_result disc360_cd_fetch_cover(const char* release_id, uint32_t pixels, void* cancel_event,
+                                      uint8_t** data, uint32_t* bytes)
+{
+    if (!release_id || !cancel_event || !data || !bytes) return E_INVALIDARG;
+    unsigned size = 0;
+    const HRESULT result = FetchCdCover(release_id, pixels, cancel_event, *data, size);
+    *bytes = size;
+    return result;
+}
+
+void disc360_cd_free_cover(uint8_t* data)
+{
+    free(data);
+}
+
+disc360_result disc360_cd_lookup_forget(void)
+{
+    if (InterlockedCompareExchange(&activeLookup, 1, 0)) return HRESULT_FROM_WIN32(ERROR_BUSY);
+    ForgetMusicBrainz();
+    InterlockedExchange(&activeLookup, 0);
+    return S_OK;
+}
+
 disc360_result disc360_cd_lookup_get_state(disc360_cd_lookup* job, disc360_cd_lookup_state* state)
 {
     if (!job || !state) return E_INVALIDARG;
     *state = {};
     state->accuraterip_id = job->id;
+    state->clock_wrong = CdClockIsWrong();
     if (job->services & DISC360_LOOKUP_ACCURATERIP)
     {
         state->accuraterip = DISC360_CD_LOOKUP_PENDING;
@@ -271,12 +309,13 @@ disc360_result disc360_cd_lookup_get_state(disc360_cd_lookup* job, disc360_cd_lo
     if (job->services & DISC360_LOOKUP_MUSICBRAINZ)
     {
         if (Signaled(job->thread)) state->musicbrainz = job->musicbrainzStatus;
-        else if (Choosing(*job))
+        else state->musicbrainz = Choosing(*job) ? DISC360_CD_LOOKUP_CHOOSE_EDITION : DISC360_CD_LOOKUP_PENDING;
+        if (Signaled(job->picker.ready))
         {
-            state->musicbrainz = DISC360_CD_LOOKUP_CHOOSE_EDITION;
+            EnterCriticalSection(&job->preview.lock);
             state->edition_count = job->picker.count;
+            LeaveCriticalSection(&job->preview.lock);
         }
-        else state->musicbrainz = DISC360_CD_LOOKUP_PENDING;
     }
     if (job->services & DISC360_LOOKUP_GNUDB)
         state->gnudb = Signaled(job->thread) ? job->gnudbStatus : DISC360_CD_LOOKUP_PENDING;
@@ -288,10 +327,27 @@ disc360_result disc360_cd_lookup_get_edition(disc360_cd_lookup* job, uint32_t in
 {
     if (!job || !edition) return E_INVALIDARG;
     if (!Choosing(*job)) return S_FALSE;
-    if (index >= job->picker.count) return E_INVALIDARG;
-    strcpy_s(edition->release_id, sizeof(edition->release_id), job->editionIds[index]);
-    strcpy_s(edition->label, sizeof(edition->label), job->picker.labels[index]);
-    return S_OK;
+    EnterCriticalSection(&job->preview.lock);
+    const bool valid = index < job->picker.count;
+    if (valid)
+    {
+        strcpy_s(edition->release_id, sizeof(edition->release_id), job->editionIds[index]);
+        strcpy_s(edition->label, sizeof(edition->label), job->picker.labels[index]);
+    }
+    LeaveCriticalSection(&job->preview.lock);
+    return valid ? S_OK : E_INVALIDARG;
+}
+
+disc360_result disc360_cd_lookup_get_edition_details(disc360_cd_lookup* job, uint32_t index,
+                                                     disc360_musicbrainz_edition_details* details)
+{
+    if (!job || !details) return E_INVALIDARG;
+    if (!Signaled(job->picker.ready)) return S_FALSE;
+    EnterCriticalSection(&job->preview.lock);
+    const bool valid = index < job->picker.count;
+    if (valid) *details = job->details[index];
+    LeaveCriticalSection(&job->preview.lock);
+    return valid ? S_OK : E_INVALIDARG;
 }
 
 disc360_result disc360_cd_lookup_request_cover(disc360_cd_lookup* job, uint32_t index)

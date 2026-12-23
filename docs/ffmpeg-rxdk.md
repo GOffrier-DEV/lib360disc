@@ -29,6 +29,18 @@ The shipped AltiVec build is configured with `--xbox-altivec`, which enables
 w32threads and FFmpeg's native slice threading. The player still supplies
 custom AVIO for disc input.
 
+## CD extraction only
+
+`bash tools/configure-ffmpeg-rxdk.sh --cd-extract` and
+`make -C build/ffmpeg-rxdk-cd -j8` build only the FLAC encoder, the WAV, FLAC
+and Ogg Opus muxers and the resampler, scalar and without threads, for a
+program or module that rips CDs and does nothing else.
+
+Opus itself is encoded by libopus 1.6.1, which FFmpeg isn't involved in:
+compile `CdRip.cpp` and `Disc360CdExtract.cpp` with `DISC360_LIBOPUS` and its
+`include` folder, and libopus with `port/xbox360/opus/config.h`. Without that
+definition `DISC360_EXTRACT_OPUS` gives `E_NOTIMPL`.
+
 ## Optical DVD input
 
 `src/FfmpegFileIo.cpp` feeds libdvdnav-selected sectors to FFmpeg through a

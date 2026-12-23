@@ -46,7 +46,7 @@ created by `build.ps1`.
 | CD playback with a host mixer | `cdda` | `drive`; use `disc360_cdda_open_with_output()` |
 | CD playback with stock XAudio2 | `cdda` | `drive`, `xaudio2.lib`; use `disc360_cdda_open()` |
 | Artwork, metadata and AccurateRip lookup | `cd-lookup` | BearSSL, FFmpeg `avutil`, `xnet.lib`; no optical drive handle |
-| FLAC or WAV extraction | `cd-extract` | `drive`, FFmpeg `avformat`, `avcodec`, `swresample`, `avutil` |
+| FLAC, WAV or Opus extraction | `cd-extract` | `drive`, FFmpeg `avformat`, `avcodec`, `swresample`, `avutil` |
 | DVD metadata | `dvd-info` | `drive`, configuration-matched `libdvd360.a` |
 | DVD VM and program stream reads | `dvd-nav` | `drive`, configuration-matched `libdvd360.a`; no FFmpeg |
 | Decoded DVD frames and PCM | `dvd-decode` | `dvd-nav` and its dependencies; FFmpeg `avformat`, `avcodec`, `avfilter`, `swresample`, `avutil` |
@@ -71,7 +71,7 @@ rather than force-loading every member of compatibility archives.
   not change whether the disc can play.
 - **Rip a CD:** Read a TOC with `drive.h`, close playback, and open a job
   with `disc360_cd_extract_open()` or `disc360_cd_extract_open_plan()`.
-  The plan chooses FLAC or PCM WAV and can list physical audio track
+  The plan chooses FLAC, PCM WAV or Ogg Opus and can list physical audio track
   numbers and destination basenames. Use `disc360_drive_cd_read_offset()`
   for the compiled drive/firmware offset. Track reports are in extraction order
   and include the original audio TOC index, applied offset, and checksums.

@@ -19,6 +19,15 @@ enum {
     DISC360_LOOKUP_ACCURATERIP = 1,
     DISC360_LOOKUP_MUSICBRAINZ = 2,
     DISC360_LOOKUP_COVER_ART = 4,
+    DISC360_LOOKUP_KEEP = 16, /* Keep the databases' answers: the same disc isn't asked for again. */
+    DISC360_LOOKUP_CTDB = 32, /* With MUSICBRAINZ: CUETools' database lists MusicBrainz' releases first and
+                               * stands in when MusicBrainz is busy. The list may grow at its end while the
+                               * host shows it, and entries may get more details. Of a disc that neither knows it offers similar
+                               * ones ("similar disc" in disambiguation): CHOOSE_EDITION even for a single one. */
+    DISC360_LOOKUP_NO_PEOPLE = 64, /* With MUSICBRAINZ: leaves out the second request, for composers, performers and
+                                    * so on, and sets incomplete. With KEEP a later lookup asks for these only. */
+    DISC360_LOOKUP_SIMILAR = 128, /* With CTDB: lists the similar discs also when MusicBrainz knows this one. For a lookup that is to
+                                   * choose one of them again: MusicBrainz may have been busy when they were offered. */
     DISC360_LOOKUP_GNUDB = 8, /* Fallback after MusicBrainz is unavailable or has no match. */
     DISC360_CD_MAX_EDITIONS = 32
 };
@@ -34,6 +43,12 @@ typedef struct disc360_accuraterip_crc {
 typedef struct disc360_musicbrainz_edition {
     char release_id[37], label[128];
 } disc360_musicbrainz_edition;
+
+/* What tells editions of one disc apart. Empty where MusicBrainz has nothing. */
+typedef struct disc360_musicbrainz_edition_details {
+    char release_id[37], title[256], artist[256], date[16], country[16];
+    char label[128], catalog[64], barcode[32], media[64], disambiguation[256];
+} disc360_musicbrainz_edition_details;
 
 typedef struct disc360_musicbrainz_track {
     char title[256], artist[256], isrc[13];
@@ -56,6 +71,7 @@ typedef struct disc360_musicbrainz_metadata {
     disc360_musicbrainz_track tracks[DISC360_MAX_TRACKS]; /* In TOC order. */
     const uint8_t* cover;
     uint32_t cover_bytes, cover_is_png;
+    uint32_t incomplete; /* MusicBrainz was too busy for all of it: another lookup may have more. */
 } disc360_musicbrainz_metadata;
 
 typedef struct disc360_cd_lookup_state {
@@ -63,6 +79,8 @@ typedef struct disc360_cd_lookup_state {
     disc360_accuraterip_id accuraterip_id;
     uint32_t edition_count;
     char accuraterip_detail[72];
+    uint32_t clock_wrong; /* The last server's certificate is not valid at the console's date: with UNAVAILABLE most
+                           * likely the clock is wrong, not the network. */
 } disc360_cd_lookup_state;
 
 typedef struct disc360_cd_lookup_evidence {
@@ -91,12 +109,23 @@ void disc360_cd_lookup_close(disc360_cd_lookup* lookup); /* Cancels and joins th
 disc360_result disc360_cd_lookup_get_state(disc360_cd_lookup* lookup, disc360_cd_lookup_state* state);
 disc360_result disc360_cd_lookup_get_edition(disc360_cd_lookup* lookup, uint32_t index,
                                              disc360_musicbrainz_edition* edition);
+/* From the first CHOOSE_EDITION until close, also after the choice. */
+disc360_result disc360_cd_lookup_get_edition_details(disc360_cd_lookup* lookup, uint32_t index,
+                                                     disc360_musicbrainz_edition_details* details);
 /* Cover-art lookup must be enabled. Queues the highlighted edition's front
  * thumbnail. Poll copy_cover: E_PENDING while loading, S_FALSE if missing
  * or no longer selected. Pass NULL with capacity zero to query byte size. */
 disc360_result disc360_cd_lookup_request_cover(disc360_cd_lookup* lookup, uint32_t index);
 disc360_result disc360_cd_lookup_copy_cover(disc360_cd_lookup* lookup, uint32_t index,
                                             void* data, uint32_t capacity, uint32_t* bytes);
+/* Blocking, for a thread of the host: the front cover of a release, 250, 500 or 1200 pixels wide at most, zero
+ * for the original. Independent of an open lookup. S_FALSE without a cover, E_ABORT when the event
+ * was set, E_FAIL when the server could not be asked: another try may work. Free the data with disc360_cd_free_cover(). */
+disc360_result disc360_cd_fetch_cover(const char* release_id, uint32_t pixels, void* cancel_event,
+                                      uint8_t** data, uint32_t* bytes);
+void disc360_cd_free_cover(uint8_t* data);
+/* Frees what DISC360_LOOKUP_KEEP has kept. ERROR_BUSY while a lookup is open. */
+disc360_result disc360_cd_lookup_forget(void);
 /* Select a zero-based edition, or -1 to skip metadata. */
 disc360_result disc360_cd_lookup_choose_edition(disc360_cd_lookup* lookup, int32_t index);
 /* Borrowed result and cover bytes remain valid until close. NULL until found. */

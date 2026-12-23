@@ -15,11 +15,15 @@ struct disc360_cd_extract
     unsigned totalFrames;
     unsigned count, selection[DISC360_MAX_TRACKS];
     char paths[DISC360_MAX_TRACKS][MAX_PATH];
-    bool flac;
+    CdRipOptions rip;
+    unsigned readProcessor;
+    char partial[MAX_PATH];
     int offset;
     char directory[MAX_PATH];
     HANDLE cancel, thread;
     volatile LONG completed, progress;
+    volatile LONG status[DISC360_MAX_TRACKS];       // disc360_cd_extract_track_status
+    bool skip;
     HRESULT result;
 };
 
@@ -48,6 +52,58 @@ namespace
         return true;
     }
 
+    bool SameDisc(const disc360_cd_extract& job, const disc360_toc& current)
+    {
+        return current.count == job.toc.count &&
+               !memcmp(current.tracks, job.toc.tracks, current.count * sizeof(current.tracks[0]));
+    }
+
+    // After an error of the drive: S_OK if it was only that place. The error alone doesn't tell: a disc that has gone can be
+    // an I/O error as well, and a drive that has just been reset isn't ready at first.
+    HRESULT StillThere(XboxOpticalDrive& drive, const disc360_cd_extract& job)
+    {
+        const DWORD began = GetTickCount();
+        for (;;)
+        {
+            disc360_tray_state tray;
+            if (disc360_drive_get_tray_state(&tray) == S_OK && (tray == DISC360_TRAY_OPENING || tray == DISC360_TRAY_OPEN))
+                return HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED);
+            disc360_toc current;
+            const HRESULT read = drive.ReadToc(current);
+            if (read == S_OK) return SameDisc(job, current) ? S_OK : HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED);
+            if (DWORD(read) == 0xD0000013 || GetTickCount() - began >= 10000) return disc360_drive_error(read);     // no media
+            if (WaitForSingleObject(job.cancel, 500) == WAIT_OBJECT_0) return S_FALSE;
+        }
+    }
+
+    struct DiscCheck
+    {
+        disc360_media_watch* watch;
+        XboxOpticalDrive* drive;
+        const disc360_cd_extract* job;
+        uint32_t generation;
+    };
+
+    // The watch only says that something has happened. A drive that recovers from an error looks the same as another disc,
+    // so the table of contents decides.
+    HRESULT CheckDisc(void* context, bool failed)
+    {
+        auto& check = *static_cast<DiscCheck*>(context);
+        disc360_media_state state;
+        if (!failed)
+        {
+            disc360_media_watch_poll(check.watch, &state);
+            if (state.generation == check.generation) return S_OK;
+        }
+        const HRESULT there = StillThere(*check.drive, *check.job);
+        if (there == S_OK)
+        {
+            disc360_media_watch_poll(check.watch, &state);
+            check.generation = state.generation;
+        }
+        return there;
+    }
+
     HRESULT Extract(disc360_cd_extract& job)
     {
         disc360_media_watch* rawWatch = NULL;
@@ -58,13 +114,11 @@ namespace
         disc360_media_state baseline;
         disc360_media_watch_poll(watch.get(), &baseline);
         XboxOpticalDrive drive;
-        if (!drive.Open()) return E_FAIL;
+        if (!drive.Open()) return drive.LastStatus() ? disc360_drive_error(HRESULT_FROM_NT(drive.LastStatus())) : E_FAIL;
         disc360_toc current = {};
         const HRESULT read = drive.ReadToc(current);
-        if (read != S_OK) return read;
-        if (current.count != job.toc.count ||
-            memcmp(current.tracks, job.toc.tracks, current.count * sizeof(current.tracks[0])))
-            return HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED);
+        if (read != S_OK) return disc360_drive_error(read);
+        if (!SameDisc(job, current)) return HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED);
         if (WaitForSingleObject(job.cancel, 0) == WAIT_OBJECT_0) return S_FALSE;
         if (!CreateDirectoryA(job.directory, NULL))
         {
@@ -74,26 +128,42 @@ namespace
                 return HRESULT_FROM_WIN32(failure);
         }
 
+        DiscCheck check = {watch.get(), &drive, &job, baseline.generation};
+        const CdDiscWatch discWatch = {CheckDisc, &check};
         unsigned framesCompleted = 0;
+        CdTrackFinisher finisher(job.completed);
         for (unsigned i = 0; i < job.count; ++i)
         {
             if (WaitForSingleObject(job.cancel, 0) == WAIT_OBJECT_0) return S_FALSE;
             const auto& track = job.disc.tracks[job.selection[i]];
-            const HRESULT result = RipFlacTrack(drive, job.disc, job.selection[i], job.offset, job.cancel,
-                job.paths[i], job.crc[i], framesCompleted, job.totalFrames, job.progress, job.metadata,
-                job.flac, watch.get(), baseline.generation);
+            InterlockedExchange(&job.status[i], DISC360_EXTRACT_WORKING);
+            finisher.Next(&job.status[i]);
+            bool unreadable;
+            HRESULT result = RipCdTrack(drive, job.disc, job.selection[i], job.offset, job.cancel,
+                job.cancel, job.paths[i], job.crc[i], framesCompleted, job.totalFrames, job.progress,
+                job.metadata, job.rip, &discWatch, &finisher, &unreadable);
+            if (result != S_OK && job.skip && unreadable && !finisher.Failed())
+            {
+                InterlockedExchange(&job.status[i], DISC360_EXTRACT_UNREADABLE);
+                result = S_OK;
+            }
             if (result != S_OK)
+            {
+                const HRESULT before = finisher.Wait();     // The track before this one is still finished.
+                if (before != S_OK && before != S_FALSE) result = before;
                 return WaitForSingleObject(job.cancel, 0) == WAIT_OBJECT_0 ? S_FALSE : result;
+            }
             framesCompleted += (track.end - track.start) * SamplesPerSector;
             InterlockedExchange(&job.progress,
                 (track.number << 16) | (100 << 8) | (uint64_t(framesCompleted) * 100 / job.totalFrames));
-            InterlockedExchange(&job.completed, i + 1);
         }
-        return S_OK;
+        const HRESULT result = finisher.Wait();
+        return WaitForSingleObject(job.cancel, 0) == WAIT_OBJECT_0 && result != S_OK ? S_FALSE : result;
     }
 
     DWORD WINAPI Worker(void* context)
     {
+        DISC360_THREAD("drive");
         auto& job = *static_cast<disc360_cd_extract*>(context);
         job.result = Extract(job);
         return 0;
@@ -106,9 +176,15 @@ disc360_result disc360_cd_extract_open_plan(const disc360_toc* toc,
 {
     if (!out) return E_INVALIDARG;
     *out = NULL;
-    if (!plan || (plan->format != DISC360_EXTRACT_FLAC && plan->format != DISC360_EXTRACT_WAV) ||
-        (plan->track_count && !plan->tracks) || plan->track_count > DISC360_MAX_TRACKS)
+    if (!plan || unsigned(plan->format) > DISC360_EXTRACT_OPUS ||
+        (plan->track_count && !plan->tracks) || plan->track_count > DISC360_MAX_TRACKS ||
+        plan->read_processor > 5 || plan->encode_processor > 5 || plan->opus_processors > 63 ||
+        (plan->opus_bitrate && (plan->opus_bitrate < 6000 || plan->opus_bitrate > 510000)) ||
+        (plan->partial_path && strlen(plan->partial_path) >= MAX_PATH))
         return E_INVALIDARG;
+#ifndef DISC360_LIBOPUS
+    if (plan->format == DISC360_EXTRACT_OPUS) return E_NOTIMPL;
+#endif
     const auto* options = &plan->options;
     if (!toc || !options || !options->directory || !*options->directory ||
         !toc->count || toc->count > DISC360_MAX_TRACKS ||
@@ -139,7 +215,7 @@ disc360_result disc360_cd_extract_open_plan(const disc360_toc* toc,
         if (track.is_data) ++job->disc.dataTracks;
         else
         {
-            job->disc.tracks[job->disc.audioTracks++] = {track.start_lba, track.end_lba, track.number};
+            job->disc.tracks[job->disc.audioTracks++] = {track.start_lba, disc360_toc_audio_end(toc, i), track.number};
         }
     }
     if (!job->disc.audioTracks)
@@ -148,7 +224,11 @@ disc360_result disc360_cd_extract_open_plan(const disc360_toc* toc,
         return E_INVALIDARG;
     }
     if (!job->disc.dataTracks) job->discId = IdentifyAccurateRip(job->disc);
-    job->flac = plan->format == DISC360_EXTRACT_FLAC;
+    if (plan->partial_path) strcpy_s(job->partial, sizeof(job->partial), plan->partial_path);
+    job->rip = CdRipOptions{plan->format, plan->opus_bitrate, plan->encode_processor, plan->opus_processors, job->partial};
+    job->readProcessor = plan->read_processor;
+    job->skip = plan->skip_unreadable != 0;
+    const char* const extensions[] = {"flac", "wav", "opus"};
     job->count = plan->track_count ? plan->track_count : job->disc.audioTracks;
     bool used[DISC360_MAX_TRACKS] = {};
     for (unsigned i = 0; i < job->count; ++i)
@@ -174,7 +254,7 @@ disc360_result disc360_cd_extract_open_plan(const disc360_toc* toc,
         job->totalFrames += (track.end - track.start) * SamplesPerSector;
         if (name) sprintf_s(job->paths[i], MAX_PATH, "%s\\%s", job->directory, name);
         else sprintf_s(job->paths[i], MAX_PATH, "%s\\track%02u.%s", job->directory,
-                       track.number, job->flac ? "flac" : "wav");
+                       track.number, extensions[plan->format]);
         for (unsigned previous = 0; previous < i; ++previous)
         {
             if (_stricmp(job->paths[previous], job->paths[i])) continue;
@@ -250,7 +330,7 @@ disc360_result disc360_cd_extract_open_plan(const disc360_toc* toc,
         }
     }
     job->cancel = CreateEvent(NULL, TRUE, FALSE, NULL);
-    if (job->cancel) job->thread = CreateThread(NULL, 0, Worker, job, 0, NULL);
+    if (job->cancel) job->thread = StartCdThread(Worker, job, job->readProcessor);
     if (!job->thread)
     {
         disc360_cd_extract_close(job);
@@ -265,7 +345,7 @@ disc360_result disc360_cd_extract_open(const disc360_toc* toc,
                                         disc360_cd_extract** out)
 {
     if (!options) return disc360_cd_extract_open_plan(toc, NULL, out);
-    const disc360_cd_extract_plan plan = {*options, DISC360_EXTRACT_FLAC, NULL, 0};
+    const disc360_cd_extract_plan plan = {*options, DISC360_EXTRACT_FLAC};
     return disc360_cd_extract_open_plan(toc, &plan, out);
 }
 
@@ -280,11 +360,18 @@ disc360_result disc360_cd_extract_get_state(disc360_cd_extract* job, disc360_cd_
     return S_OK;
 }
 
+disc360_result disc360_cd_extract_get_track_status(disc360_cd_extract* job, uint32_t index, uint32_t* status)
+{
+    if (!job || !status || index >= job->count) return E_INVALIDARG;
+    *status = InterlockedCompareExchange(&job->status[index], 0, 0);
+    return S_OK;
+}
+
 disc360_result disc360_cd_extract_get_crc(disc360_cd_extract* job, uint32_t index,
                                           disc360_accuraterip_crc* crc)
 {
     if (!job || !crc || index >= job->count) return E_INVALIDARG;
-    if (index >= unsigned(InterlockedCompareExchange(&job->completed, 0, 0))) return S_FALSE;
+    if (InterlockedCompareExchange(&job->status[index], 0, 0) != DISC360_EXTRACT_COMPLETED) return S_FALSE;
     *crc = job->crc[index];
     return S_OK;
 }

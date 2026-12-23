@@ -34,11 +34,24 @@ typedef struct disc360_toc {
     disc360_track tracks[DISC360_MAX_TRACKS];
 } disc360_toc;
 
+/* Exclusive end of an audio track's sound. The TOC counts the gap between two
+ * sessions (11400 sectors) to the last audio track of an enhanced CD; it can't
+ * be read, and disc identifiers leave it out. */
+static __inline uint32_t disc360_toc_audio_end(const disc360_toc* toc, uint32_t index)
+{
+    const disc360_track* track = &toc->tracks[index];
+    return !track->is_data && index + 2 == toc->count && track[1].is_data &&
+           track->end_lba - track->start_lba > 11400 ? track->end_lba - 11400 : track->end_lba;
+}
+
 /* Xbox 360 only, default C calling convention. Calls perform synchronous I/O.
  * Serialize operations on a handle, including close. Caller owns all buffers;
  * the library owns the returned handle until close. No background workers. */
 disc360_result disc360_drive_open(disc360_drive** out);
 void disc360_drive_close(disc360_drive* drive); /* NULL is allowed. */
+/* A result of these calls as an error of Win32: ERROR_MEDIA_CHANGED when the disc has gone, ERROR_CRC when it can't
+ * be read; anything else is returned as it is. */
+disc360_result disc360_drive_error(disc360_result status);
 
 /* Independent of any open handle; distinguishes absent media from I/O errors.
  * On success, *present is 0 or 1. This does not identify the disc format. */

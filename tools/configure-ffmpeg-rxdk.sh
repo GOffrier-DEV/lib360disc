@@ -12,6 +12,19 @@ if [[ ${1:-} == --xbox-altivec ]]; then
     altivec=1
     simd=(--enable-asm --enable-altivec --disable-vsx --disable-power8 --disable-runtime-cpudetect)
 fi
+components=(
+    --enable-avfilter --enable-filter=bwdif
+    --enable-decoder=mpeg2video,ac3,mp2,pcm_dvd,dca,dvdsub,xma1
+    --enable-parser=mpegvideo,ac3,mpegaudio,dca,dvdsub
+    --enable-demuxer=mpegps,mpegvideo --enable-encoder=flac --enable-muxer=wav,flac,opus)
+if [[ ${1:-} == --cd-extract ]]; then
+    # Only what CD extraction uses, scalar and without threads: small enough for a module.
+    shift
+    build="$build-cd"
+    components=(
+        --disable-avfilter --disable-w32threads --disable-error-resilience --disable-iamf --disable-debug
+        --enable-encoder=flac --enable-muxer=wav,flac,opus)
+fi
 bwdif_vmx=$altivec
 if [[ ${1:-} == --experimental-bwdif-vmx ]]; then
     if (( ! altivec )); then
@@ -70,7 +83,8 @@ export TMPDIR=.
 cat > rxdk-cc <<'EOF'
 #!/usr/bin/env bash
 source ./rxdk-env
-args=()
+# Assertions name their source file; the path of the checkout is nobody's business.
+args=(-Wno-builtin-macro-redefined '-D__FILE__="ffmpeg"')
 depfile=
 previous=
 for arg in "$@"; do
@@ -160,9 +174,6 @@ exec "$src/configure" \
     --cxx=./rxdk-cc --ld=./rxdk-ld --ar=./rxdk-ar --ranlib=true --nm=nm --host-cc=gcc \
     --disable-everything --disable-autodetect --disable-programs --disable-doc \
     --disable-network --disable-asm --disable-inline-asm "${simd[@]}" \
-    --disable-pthreads --disable-avdevice --enable-avfilter \
-    --enable-filter=bwdif \
+    --disable-pthreads --disable-avdevice \
     --enable-swresample --disable-swscale \
-    --enable-decoder=mpeg2video,ac3,mp2,pcm_dvd,dca,dvdsub,xma1 \
-    --enable-parser=mpegvideo,ac3,mpegaudio,dca,dvdsub \
-    --enable-demuxer=mpegps,mpegvideo --enable-encoder=flac --enable-muxer=wav,flac "$@"
+    "${components[@]}" "$@"

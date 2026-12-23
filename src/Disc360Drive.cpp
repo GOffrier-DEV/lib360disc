@@ -85,6 +85,27 @@ disc360_result disc360_drive_get_tray_state(disc360_tray_state* out)
     return S_OK;
 }
 
+disc360_result disc360_drive_error(disc360_result status)
+{
+    if (status == S_OK || !(status & 0x10000000)) return status;        // HRESULT_FROM_NT sets this one
+    switch (DWORD(status) & ~0x10000000u)
+    {
+    case 0x80000016: case 0x8000001C:                                   // verify required, media changed
+    case 0xC0000012: case 0xC0000013: case 0xC0000014: case 0xC00000A3: // wrong volume, no media, unrecognized media, not ready
+    case 0xC000009D: case 0xC00002B6: case 0xC000026E:                  // not connected, removed, volume dismounted (tray opened)
+        return HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED);
+    }
+    disc360_tray_state tray;
+    if (disc360_drive_get_tray_state(&tray) == S_OK && (tray == DISC360_TRAY_OPENING || tray == DISC360_TRAY_OPEN))
+        return HRESULT_FROM_WIN32(ERROR_MEDIA_CHANGED);
+    switch (DWORD(status) & ~0x10000000u)
+    {
+    case 0xC0000015: case 0xC000003E: case 0xC000003F: case 0xC0000185: case 0xC000009C: case 0xC00000B5:   // sector, data, CRC, I/O, time
+        return HRESULT_FROM_WIN32(ERROR_CRC);
+    }
+    return status;
+}
+
 disc360_result disc360_media_watch_open(disc360_media_watch** out)
 {
     if (!out) return E_INVALIDARG;
