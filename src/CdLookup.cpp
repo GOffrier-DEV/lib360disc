@@ -867,15 +867,28 @@ disc360_cd_lookup_status LookupMusicBrainz(const XboxOpticalDrive::CdAudioProbe&
     std::vector<char> response(capacity + 1);
     const char* failure = "network startup failed";
     int error = 0;
+    char detail[192];
+    sprintf_s(detail, sizeof(detail), "MusicBrainz: requesting disc ID %s", discId);
+    LogCdDiagnostic(detail);
     const int size = GetDatabase(musicBrainzHost, request, response.data(), capacity, stop, stop, failure, error);
     response[size] = '\0';
     const char* code = strchr(response.data(), ' ');
     const char* body = strstr(response.data(), "\r\n\r\n");
-    if (Cancelled(stop, stop)) return DISC360_CD_LOOKUP_CANCELLED;
+    if (Cancelled(stop, stop))
+    {
+        sprintf_s(detail, sizeof(detail), "MusicBrainz: cancelled during disc request (%s)", failure);
+        LogCdDiagnostic(detail);
+        return DISC360_CD_LOOKUP_CANCELLED;
+    }
     if (code && atoi(code + 1) == 404) return DISC360_CD_LOOKUP_NOT_FOUND;
     if (!code || atoi(code + 1) != 200 || !body)
     {
-        LogCdDiagnostic("MusicBrainz disc lookup unavailable");
+        char message[192];
+        if (code)
+            sprintf_s(message, sizeof(message), "MusicBrainz disc lookup: HTTP %d", atoi(code + 1));
+        else
+            sprintf_s(message, sizeof(message), "MusicBrainz disc lookup: %s (%d)", failure, error);
+        LogCdDiagnostic(message);
         return DISC360_CD_LOOKUP_UNAVAILABLE;
     }
     body += 4;

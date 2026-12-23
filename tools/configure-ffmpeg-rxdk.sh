@@ -163,6 +163,6 @@ exec "$src/configure" \
     --disable-pthreads --disable-avdevice --enable-avfilter \
     --enable-filter=bwdif \
     --enable-swresample --disable-swscale \
-    --enable-decoder=mpeg2video,ac3,mp2,pcm_dvd,dca,dvdsub \
+    --enable-decoder=mpeg2video,ac3,mp2,pcm_dvd,dca,dvdsub,xma1 \
     --enable-parser=mpegvideo,ac3,mpegaudio,dca,dvdsub \
     --enable-demuxer=mpegps,mpegvideo --enable-encoder=flac --enable-muxer=wav,flac "$@"

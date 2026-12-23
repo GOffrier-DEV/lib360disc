@@ -7,6 +7,18 @@
 #include <stdio.h>
 #include <string.h>
 
+// Shared diagnostic sink used by the CD lookup and extraction archives.
+void SetCdDiagnosticSink(void (*sink)(const char*, HRESULT));
+static FILE* diagnosticLog;
+
+static void LogCdWorker(const char* message, HRESULT status)
+{
+    fprintf(diagnosticLog, "%s (0x%08X)\n", message, unsigned(status));
+    fflush(diagnosticLog);
+    OutputDebugStringA(message);
+    OutputDebugStringA("\n");
+}
+
 static void LogEjectPatch(void* context, const char* message, int32_t status)
 {
     if (context) fprintf(static_cast<FILE*>(context), "%s (0x%08X)\n", message, unsigned(status));
@@ -320,6 +332,11 @@ int main()
     if (FAILED(created)) return 1;
 
     FILE* log = fopen("game:\\cd-playback-smoke.txt", "w");
+    if (log)
+    {
+        diagnosticLog = log;
+        SetCdDiagnosticSink(LogCdWorker);
+    }
     disc360_xam_install_eject_patch(LogEjectPatch, log);
     if (log) fflush(log);
     disc360_cd_osd* osd = NULL;

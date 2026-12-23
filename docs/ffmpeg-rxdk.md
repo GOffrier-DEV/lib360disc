@@ -6,7 +6,8 @@ the `bwdif` deinterlacing filter.
 The VOB demuxer recognizes Dolby Digital (AC-3), MPEG Layer II (MP2),
 DVD-Video LPCM, and DTS tracks. The build includes their decoders and
 the AC-3, MPEG audio, and DTS parsers. The player uses FFmpeg for video
-and embedded audio. DVD navigation is separate.
+and embedded audio. DVD navigation is separate. The XMA1 decoder is included
+for applications that play the console's own XMA1 sounds (Prism's 9199 skin).
 
 ## Toolchain
 
