@@ -441,3 +441,14 @@ disc identifiers, log configuration, the test sequence and the raw logs.
 - `build.ps1` Release, `build.ps1 -DiscInfo` Release and Prism's Release build
   succeeded. Volume, play order and extraction from Prism are untested on a
   console.
+
+## CD ripping for a dashboard module (2026-12-23)
+
+- `cd_extract.h` and `CdRip.cpp`: Opus beside WAV and FLAC, encoding on several
+  threads while the drive goes on reading, no idle time between tracks, more
+  careful reading of damaged discs. `cd_lookup.h`: editions from CUETools'
+  database when MusicBrainz is busy, similar discs, better metadata.
+- `configure-ffmpeg-rxdk.sh --cd-extract` builds the small scalar FFmpeg for it.
+- NXEfix's `cdrip.xex` is built from these sources and has ripped a CD on a
+  console. Damaged discs, and a disc ejected during a rip, are untested there.
+- `build.ps1` Release succeeds.
